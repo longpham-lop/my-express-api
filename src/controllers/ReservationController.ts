@@ -380,30 +380,72 @@ const validateAndPriceCart = async (
   const menuIds = Array.from(quantityByMenuId.keys());
 
   const menuItems = await Menu.findAll({
+  where: {
+    id: {
+      [Op.in]: menuIds,
+    },
+    isActive: true,
+    [Op.and]: [
+      {
+        [Op.or]: [
+          { is_deleted: false },
+          { is_deleted: null },
+        ],
+      },
+      {
+        [Op.or]: [
+          { branch_id: branchId },
+          { branch_id: null },
+        ],
+      },
+    ],
+  },
+  transaction,
+  lock: transaction.LOCK.UPDATE,
+});
+
+  if (menuItems.length !== menuIds.length) {
+  const allRequestedMenus = await Menu.findAll({
     where: {
       id: {
         [Op.in]: menuIds,
       },
-      isActive: true,
-      is_deleted: false,
-      [Op.or]: [
-        {
-          branch_id: branchId,
-        },
-        {
-          branch_id: null,
-        },
-      ],
     },
+    attributes: [
+      "id",
+      "name",
+      "branch_id",
+      "isActive",
+      "is_deleted",
+    ],
     transaction,
-    lock: transaction.LOCK.UPDATE,
   });
 
-  if (menuItems.length !== menuIds.length) {
-    throw new Error(
-      "Một hoặc nhiều món không tồn tại, đã ngừng bán hoặc không thuộc chi nhánh này"
-    );
-  }
+  console.error(
+    "========== RESERVATION MENU VALIDATION FAILED =========="
+  );
+  console.error("Requested menu IDs:", menuIds);
+  console.error("Reservation branch ID:", branchId);
+  console.error(
+    "Found menu records:",
+    allRequestedMenus.map((item) => ({
+      id: item.id,
+      name: item.name,
+      branch_id: item.branch_id,
+      isActive: item.isActive,
+      is_deleted: item.is_deleted,
+    }))
+  );
+  console.error(
+    "Matched menu IDs:",
+    menuItems.map((item) => item.id)
+  );
+  console.error("=======================================================");
+
+  throw new Error(
+    "Một hoặc nhiều món không tồn tại, đã ngừng bán hoặc không thuộc chi nhánh này"
+  );
+}
 
   const menuMap = new Map(
     menuItems.map((item) => [

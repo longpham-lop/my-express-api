@@ -13,7 +13,7 @@ export interface MenuItemAttributes {
   isActive?: boolean;
   createdAt?: Date;
   updatedAt?: Date;
-  is_deleted?: boolean;
+  is_deleted?: boolean | null;
 }
 
 class Menu extends Model<MenuItemAttributes> implements MenuItemAttributes {
@@ -25,7 +25,7 @@ class Menu extends Model<MenuItemAttributes> implements MenuItemAttributes {
   public description?: string;
   public image!: string;
   public isActive!: boolean;
-  public is_deleted!: boolean;
+  public is_deleted!: boolean | null;
 
   public readonly createdAt!: Date;
   public readonly updatedAt!: Date;

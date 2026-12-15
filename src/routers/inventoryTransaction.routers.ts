@@ -1,18 +1,19 @@
+
 import { Router } from "express";
 
 import {
   getAllInventoryTransactions,
   getInventoryTransactionById,
-  adjustInventory,
 } from "../controllers/InventoryTransactionController";
+
+import { adjustInventory } from "../controllers/InventoryAdjustmentController";
 
 import { authMiddleware } from "../middlewares/auth.middleware";
 import { requireRole } from "../middlewares/role.middleware";
+
 import { getLowStockInventory } from "../controllers/InventoryAlertController";
 
-
 const router = Router();
-
 
 router.get(
   "/",
@@ -31,9 +32,14 @@ router.get(
 router.post(
   "/adjust",
   authMiddleware,
-  requireRole("admin", "chain_manager", "branch_manager"),
+  requireRole(
+    "admin",
+    "chain_manager",
+    "branch_manager"
+  ),
   adjustInventory
 );
+
 router.get(
   "/low-stock",
   authMiddleware,
@@ -59,6 +65,5 @@ router.get(
   ),
   getInventoryTransactionById
 );
-
 
 export default router;

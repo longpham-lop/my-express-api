@@ -5,6 +5,8 @@ import sequelize from "../config/db";
 export interface MenuItemAttributes {
   id?: number;
   branch_id?: number | null;
+  recipe_calculation_type?: "per_serving" | "per_batch";
+  batch_yield?: number | null;
   name: string;
   price: number;
   category_id: number;
@@ -19,6 +21,8 @@ export interface MenuItemAttributes {
 class Menu extends Model<MenuItemAttributes> implements MenuItemAttributes {
   public id!: number;
   public branch_id?: number | null;
+  public recipe_calculation_type!: "per_serving" | "per_batch";
+  public batch_yield!: number | null;
   public name!: string;
   public price!: number;
   public category_id!: number;
@@ -36,6 +40,16 @@ Menu.init(
   {
     id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
     branch_id: { type: DataTypes.INTEGER, allowNull: true },
+    recipe_calculation_type: {
+      type: DataTypes.STRING(20),
+      allowNull: false,
+      defaultValue: "per_serving",
+    },
+
+    batch_yield: {
+      type: DataTypes.DECIMAL(12, 3),
+      allowNull: true,
+    },
     name: { type: DataTypes.STRING, allowNull: false },
     price: { type: DataTypes.FLOAT, allowNull: false },
     category_id: { type: DataTypes.INTEGER, allowNull: false, field: "category_id" },

@@ -1,3 +1,4 @@
+
 import { Response } from "express";
 import sequelize from "../config/db";
 
@@ -5,13 +6,9 @@ import Branch from "../models/Branch";
 import Ingredient from "../models/Ingredient";
 import BranchInventory from "../models/BranchInventory";
 import InventoryTransaction from "../models/InventoryTransaction";
+import StaffBranch from "../models/StaffBranch";
 
-import { AuthRequest } from "../middlewares/auth.middleware";
-
-const GLOBAL_ROLES = [
-  "admin",
-  "chain_manager",
-];
+import type { AuthRequest } from "../middlewares/auth.middleware";
 
 const MANAGE_ROLES = [
   "admin",
@@ -20,16 +17,62 @@ const MANAGE_ROLES = [
 ];
 
 /**
+ * Kiểm tra quyền truy cập chi nhánh.
+ *
+ * admin:
+ *   Được truy cập tất cả chi nhánh.
+ *
+ * chain_manager:
+ *   Chỉ được truy cập chi nhánh có StaffBranch.is_active = true.
+ *
+ * branch_manager:
+ *   Chỉ được truy cập chi nhánh được gán trong tài khoản.
+ */
+const canAccessBranch = async (
+  req: AuthRequest,
+  branchId: number,
+  transaction: Awaited<ReturnType<typeof sequelize.transaction>>
+): Promise<boolean> => {
+  if (!req.user) return false;
+
+  const { id: userId, role, branchId: userBranchId } = req.user;
+
+  if (role === "admin") {
+    return true;
+  }
+
+  if (role === "chain_manager") {
+    const assignment = await StaffBranch.findOne({
+      where: {
+        user_id: userId,
+        branch_id: branchId,
+        is_active: true,
+      },
+      attributes: ["id"],
+      transaction,
+    });
+
+    return Boolean(assignment);
+  }
+
+  if (role === "branch_manager") {
+    return (
+      userBranchId !== null &&
+      userBranchId !== undefined &&
+      Number(userBranchId) === branchId
+    );
+  }
+
+  return false;
+};
+
+/**
  * =====================================================
  * ADJUST INVENTORY
  * =====================================================
  *
- * quantity > 0  => tăng tồn kho
- * quantity < 0  => giảm tồn kho
- *
- * Ví dụ:
- * +5  => tăng 5
- * -2  => giảm 2
+ * quantity > 0: tăng tồn kho
+ * quantity < 0: giảm tồn kho
  *
  * Không cho phép tồn kho sau điều chỉnh < 0.
  */
@@ -60,13 +103,12 @@ export const adjustInventory = async (
       await transaction.rollback();
 
       return res.status(403).json({
-        message:
-          "Bạn không có quyền điều chỉnh tồn kho",
+        message: "Bạn không có quyền điều chỉnh tồn kho",
       });
     }
 
     // =====================================================
-    // 3. LẤY DỮ LIỆU
+    // 3. GET REQUEST DATA
     // =====================================================
 
     const branchId = Number(req.body.branch_id);
@@ -84,10 +126,10 @@ export const adjustInventory = async (
         : null;
 
     // =====================================================
-    // 4. VALIDATE BRANCH
+    // 4. VALIDATE BRANCH ID
     // =====================================================
 
-    if (!Number.isInteger(branchId)) {
+    if (!Number.isInteger(branchId) || branchId <= 0) {
       await transaction.rollback();
 
       return res.status(400).json({
@@ -96,10 +138,10 @@ export const adjustInventory = async (
     }
 
     // =====================================================
-    // 5. VALIDATE INGREDIENT
+    // 5. VALIDATE INGREDIENT ID
     // =====================================================
 
-    if (!Number.isInteger(ingredientId)) {
+    if (!Number.isInteger(ingredientId) || ingredientId <= 0) {
       await transaction.rollback();
 
       return res.status(400).json({
@@ -123,8 +165,7 @@ export const adjustInventory = async (
       await transaction.rollback();
 
       return res.status(400).json({
-        message:
-          "quantity phải khác 0",
+        message: "quantity phải khác 0",
       });
     }
 
@@ -141,70 +182,56 @@ export const adjustInventory = async (
     }
 
     // =====================================================
-    // 8. BRANCH ISOLATION
+    // 8. CHECK BRANCH ACCESS
     // =====================================================
 
-    const isGlobalRole =
-      GLOBAL_ROLES.includes(req.user.role);
+    const hasAccess = await canAccessBranch(
+      req,
+      branchId,
+      transaction
+    );
 
-    if (!isGlobalRole) {
-      if (!req.user.branchId) {
-        await transaction.rollback();
+    if (!hasAccess) {
+      await transaction.rollback();
 
-        return res.status(403).json({
-          message:
-            "Tài khoản chưa được gán chi nhánh",
-        });
-      }
-
-      if (req.user.branchId !== branchId) {
-        await transaction.rollback();
-
-        return res.status(403).json({
-          message:
-            "Bạn không có quyền điều chỉnh tồn kho của chi nhánh khác",
-        });
-      }
+      return res.status(403).json({
+        message:
+          "Bạn không có quyền điều chỉnh tồn kho của chi nhánh này",
+      });
     }
 
     // =====================================================
-    // 9. CHECK BRANCH
+    // 9. CHECK BRANCH EXISTS
     // =====================================================
 
-    const branch = await Branch.findByPk(
-      branchId,
-      {
-        transaction,
-      }
-    );
+    const branch = await Branch.findByPk(branchId, {
+      transaction,
+    });
 
     if (!branch) {
       await transaction.rollback();
 
       return res.status(404).json({
-        message:
-          "Không tìm thấy chi nhánh",
+        message: "Không tìm thấy chi nhánh",
       });
     }
 
     // =====================================================
-    // 10. CHECK INGREDIENT
+    // 10. CHECK INGREDIENT EXISTS
     // =====================================================
 
-    const ingredient =
-      await Ingredient.findByPk(
-        ingredientId,
-        {
-          transaction,
-        }
-      );
+    const ingredient = await Ingredient.findByPk(
+      ingredientId,
+      {
+        transaction,
+      }
+    );
 
     if (!ingredient) {
       await transaction.rollback();
 
       return res.status(404).json({
-        message:
-          `Không tìm thấy nguyên liệu ID ${ingredientId}`,
+        message: `Không tìm thấy nguyên liệu ID ${ingredientId}`,
       });
     }
 
@@ -216,35 +243,28 @@ export const adjustInventory = async (
       await transaction.rollback();
 
       return res.status(400).json({
-        message:
-          `Nguyên liệu "${ingredient.name}" đang inactive`,
+        message: `Nguyên liệu "${ingredient.name}" đang inactive`,
       });
     }
 
     // =====================================================
-    // 12. FIND INVENTORY
+    // 12. FIND INVENTORY WITH ROW LOCK
     // =====================================================
 
-    let inventory =
-      await BranchInventory.findOne({
-        where: {
-          branch_id: branchId,
-          ingredient_id: ingredientId,
-        },
-        transaction,
-
-        // Khóa row để tránh 2 request
-        // cùng lúc làm sai quantity
-        lock: transaction.LOCK.UPDATE,
-      });
+    let inventory = await BranchInventory.findOne({
+      where: {
+        branch_id: branchId,
+        ingredient_id: ingredientId,
+      },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
 
     // =====================================================
-    // 13. CHƯA CÓ INVENTORY
+    // 13. INVENTORY DOES NOT EXIST
     // =====================================================
 
     if (!inventory) {
-      // Nếu chưa có tồn kho mà điều chỉnh âm
-      // thì không thể thực hiện.
       if (quantity < 0) {
         await transaction.rollback();
 
@@ -254,32 +274,28 @@ export const adjustInventory = async (
         });
       }
 
-      // Điều chỉnh dương
-      inventory =
-        await BranchInventory.create(
-          {
-            branch_id: branchId,
-            ingredient_id: ingredientId,
-            quantity,
-            minimum_stock: 0,
-          },
-          {
-            transaction,
-          }
-        );
+      inventory = await BranchInventory.create(
+        {
+          branch_id: branchId,
+          ingredient_id: ingredientId,
+          quantity,
+          minimum_stock: 0,
+        },
+        {
+          transaction,
+        }
+      );
     } else {
       // =====================================================
-      // 14. TÍNH TỒN KHO MỚI
+      // 14. CALCULATE NEW QUANTITY
       // =====================================================
 
-      const currentQuantity =
-        Number(inventory.quantity);
+      const currentQuantity = Number(inventory.quantity);
 
-      const newQuantity =
-        currentQuantity + quantity;
+      const newQuantity = currentQuantity + quantity;
 
       // =====================================================
-      // 15. KHÔNG CHO TỒN KHO ÂM
+      // 15. PREVENT NEGATIVE INVENTORY
       // =====================================================
 
       if (newQuantity < 0) {
@@ -314,25 +330,15 @@ export const adjustInventory = async (
         {
           branch_id: branchId,
           ingredient_id: ingredientId,
-
           type: "adjustment",
-
-          // Giữ dấu + / -
           quantity,
-
           unit,
-
-          reference_type:
-            "stock_adjustment",
-
+          reference_type: "stock_adjustment",
           reference_id: null,
-
           note:
             note ||
             `Điều chỉnh tồn kho nguyên liệu "${ingredient.name}"`,
-
-          created_by:
-            req.user.id,
+          created_by: req.user.id,
         },
         {
           transaction,
@@ -340,7 +346,7 @@ export const adjustInventory = async (
       );
 
     // =====================================================
-    // 18. COMMIT
+    // 18. COMMIT TRANSACTION
     // =====================================================
 
     await transaction.commit();
@@ -350,40 +356,24 @@ export const adjustInventory = async (
     // =====================================================
 
     return res.status(200).json({
-      message:
-        "Điều chỉnh tồn kho thành công",
-
+      message: "Điều chỉnh tồn kho thành công",
       data: {
         branch_id: branchId,
-
         ingredient_id: ingredientId,
-
-        ingredient_name:
-          ingredient.name,
-
-        adjustment_quantity:
-          quantity,
-
+        ingredient_name: ingredient.name,
+        adjustment_quantity: quantity,
         unit,
-
-        current_quantity:
-          Number(inventory.quantity),
-
-        transaction_id:
-          inventoryTransaction.id,
+        current_quantity: Number(inventory.quantity),
+        transaction_id: inventoryTransaction.id,
       },
     });
   } catch (error) {
     await transaction.rollback();
 
-    console.error(
-      "ADJUST INVENTORY ERROR:",
-      error
-    );
+    console.error("ADJUST INVENTORY ERROR:", error);
 
     return res.status(500).json({
-      message:
-        "Không thể điều chỉnh tồn kho",
+      message: "Không thể điều chỉnh tồn kho",
     });
   }
 };

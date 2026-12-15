@@ -1,3 +1,4 @@
+
 import { Request, Response } from "express";
 
 import {
@@ -19,56 +20,56 @@ const timePattern = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
  * =========================================================
  * HELPER - KIỂM TRA QUYỀN CHI NHÁNH
  * =========================================================
- */
-
-/**
- * Admin và Chain Manager:
- * Có quyền trên tất cả chi nhánh.
- */
-const isGlobalRole = (role?: string) => {
-  return role === "admin" || role === "chain_manager";
-};
-
-/**
- * Branch Manager:
- * Chỉ được thao tác trên chi nhánh được gán.
- */
-const isBranchManager = (role?: string) => {
-  return role === "branch_manager";
-};
-
-/**
- * Kiểm tra Branch Manager có được phép thao tác
- * trên branchId hay không.
  *
- * Return:
- * true  -> được phép
- * false -> không được phép
+ * Admin:
+ * - Có quyền trên tất cả chi nhánh.
+ *
+ * Chain Manager:
+ * - Chỉ có quyền trên chi nhánh được phân công.
+ * - StaffBranch.is_active phải bằng true.
+ *
+ * Branch Manager / Waiter:
+ * - Chỉ có quyền trên chi nhánh được gán trong tài khoản.
  */
-const canAccessBranch = (
+const canAccessBranch = async (
   req: AuthRequest,
   branchId: number
-): boolean => {
+): Promise<boolean> => {
   if (!req.user) {
     return false;
   }
 
-  /**
-   * Admin / Chain Manager:
-   * được phép tất cả.
-   */
-  if (isGlobalRole(req.user.role)) {
+  const {
+    id: userId,
+    role,
+    branchId: userBranchId,
+  } = req.user;
+
+  // Admin được truy cập tất cả chi nhánh.
+  if (role === "admin") {
     return true;
   }
 
-  /**
-   * Branch Manager:
-   * chỉ được phép branch của chính mình.
-   */
-  if (isBranchManager(req.user.role)) {
+  // Chain Manager chỉ được truy cập chi nhánh đang được phân công.
+  if (role === "chain_manager") {
+    const assignment = await StaffBranch.findOne({
+      where: {
+        user_id: userId,
+        branch_id: branchId,
+        is_active: true,
+      },
+      attributes: ["id"],
+    });
+
+    return Boolean(assignment);
+  }
+
+  // Branch Manager / Waiter chỉ được truy cập chi nhánh của mình.
+  if (role === "branch_manager" || role === "waiter") {
     return (
-      req.user.branchId !== null &&
-      req.user.branchId === branchId
+      userBranchId !== null &&
+      userBranchId !== undefined &&
+      Number(userBranchId) === branchId
     );
   }
 
@@ -87,7 +88,7 @@ const canAccessBranch = (
  * - Trang đặt bàn
  * - Trang địa điểm
  *
- * KHÔNG dùng API này cho Admin.
+ * Không dùng API này cho Admin.
  */
 export const listPublicBranches = async (
   _req: Request,
@@ -98,7 +99,6 @@ export const listPublicBranches = async (
       where: {
         status: "active",
       },
-
       attributes: [
         "id",
         "code",
@@ -109,7 +109,6 @@ export const listPublicBranches = async (
         "closing_time",
         "is_accepting_reservations",
       ],
-
       order: [["name", "ASC"]],
     });
 
@@ -117,10 +116,7 @@ export const listPublicBranches = async (
       data: branches,
     });
   } catch (error) {
-    console.error(
-      "LIST PUBLIC BRANCHES ERROR:",
-      error
-    );
+    console.error("LIST PUBLIC BRANCHES ERROR:", error);
 
     return res.status(500).json({
       message: "Không thể tải danh sách chi nhánh",
@@ -130,19 +126,18 @@ export const listPublicBranches = async (
 
 /**
  * =========================================================
- * ADMIN - DANH SÁCH CHI NHÁNH
+ * LIST BRANCHES
  * =========================================================
  *
  * Admin:
- *      Xem tất cả.
+ * - Xem tất cả chi nhánh.
  *
  * Chain Manager:
- *      Xem tất cả.
+ * - Chỉ xem chi nhánh được phân công và đang hoạt động.
  *
- * Branch Manager:
- *      Chỉ xem branch của mình.
+ * Branch Manager / Waiter:
+ * - Chỉ xem chi nhánh của mình.
  */
-
 export const listBranches = async (
   req: AuthRequest,
   res: Response
@@ -154,9 +149,13 @@ export const listBranches = async (
       });
     }
 
-    const { id: userId, role, branchId } = req.user;
+    const {
+      id: userId,
+      role,
+      branchId,
+    } = req.user;
 
-    // Admin: được xem tất cả chi nhánh.
+    // Admin: xem tất cả chi nhánh.
     if (role === "admin") {
       const branches = await Branch.findAll({
         include: [
@@ -173,7 +172,7 @@ export const listBranches = async (
       });
     }
 
-    // Chain Manager: chỉ xem chi nhánh được phân công.
+    // Chain Manager: chỉ xem các chi nhánh được phân công.
     if (role === "chain_manager") {
       const assignments = await StaffBranch.findAll({
         where: {
@@ -217,7 +216,7 @@ export const listBranches = async (
 
     // Branch Manager / Waiter: chỉ xem chi nhánh của mình.
     if (role === "branch_manager" || role === "waiter") {
-      if (!branchId) {
+      if (branchId === null || branchId === undefined) {
         return res.status(403).json({
           message: "Tài khoản chưa được gán chi nhánh",
         });
@@ -253,23 +252,32 @@ export const listBranches = async (
   }
 };
 
-
 /**
  * =========================================================
  * CREATE BRANCH
  * =========================================================
  *
- * Chỉ Admin / Chain Manager được phép.
+ * Chỉ Admin được phép tạo chi nhánh mới.
  *
- * Route cũng phải được bảo vệ bằng:
- *
- * requireRole("admin", "chain_manager")
+ * Chain Manager không được tự tạo chi nhánh.
  */
 export const createBranch = async (
-  req: Request,
+  req: AuthRequest,
   res: Response
 ) => {
   try {
+    if (!req.user) {
+      return res.status(401).json({
+        message: "Chưa đăng nhập",
+      });
+    }
+
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        message: "Chỉ Admin mới có quyền tạo chi nhánh mới",
+      });
+    }
+
     const {
       code,
       name,
@@ -279,9 +287,7 @@ export const createBranch = async (
       closing_time = "22:00",
     } = req.body;
 
-    /**
-     * Validate dữ liệu bắt buộc.
-     */
+    // Validate dữ liệu bắt buộc.
     if (
       !code ||
       !name ||
@@ -295,24 +301,23 @@ export const createBranch = async (
       });
     }
 
-    /**
-     * Chuẩn hóa code.
-     *
-     * hn01 -> HN01
-     */
+    // Chuẩn hóa mã chi nhánh.
     const normalizedCode = String(code)
       .trim()
       .toUpperCase();
 
-    /**
-     * Kiểm tra code trùng.
-     */
-    const existingBranch =
-      await Branch.findOne({
-        where: {
-          code: normalizedCode,
-        },
+    if (!normalizedCode) {
+      return res.status(400).json({
+        message: "Mã chi nhánh không được để trống",
       });
+    }
+
+    // Kiểm tra mã chi nhánh trùng.
+    const existingBranch = await Branch.findOne({
+      where: {
+        code: normalizedCode,
+      },
+    });
 
     if (existingBranch) {
       return res.status(409).json({
@@ -320,27 +325,20 @@ export const createBranch = async (
       });
     }
 
-    /**
-     * Tạo branch.
-     */
+    // Tạo chi nhánh.
     const branch = await Branch.create({
       code: normalizedCode,
       name: String(name).trim(),
       address: String(address).trim(),
-      phone: phone
-        ? String(phone).trim()
-        : undefined,
+      phone: phone ? String(phone).trim() : undefined,
       opening_time,
       closing_time,
     });
 
-    /**
-     * Tạo settings mặc định.
-     */
-    const settings =
-      await BranchSetting.create({
-        branch_id: branch.id!,
-      });
+    // Tạo cấu hình mặc định.
+    const settings = await BranchSetting.create({
+      branch_id: branch.id!,
+    });
 
     return res.status(201).json({
       data: {
@@ -349,10 +347,7 @@ export const createBranch = async (
       },
     });
   } catch (error) {
-    console.error(
-      "CREATE BRANCH ERROR:",
-      error
-    );
+    console.error("CREATE BRANCH ERROR:", error);
 
     return res.status(500).json({
       message: "Không thể tạo chi nhánh",
@@ -365,25 +360,42 @@ export const createBranch = async (
  * UPDATE BRANCH
  * =========================================================
  *
- * Chỉ Admin / Chain Manager.
+ * Admin:
+ * - Cập nhật tất cả chi nhánh.
  *
- * Branch Manager KHÔNG được gọi chức năng này.
+ * Chain Manager:
+ * - Chỉ cập nhật chi nhánh được phân công đang hoạt động.
+ *
+ * Branch Manager:
+ * - Không có quyền gọi chức năng này.
  */
 export const updateBranch = async (
-  req: Request,
+  req: AuthRequest,
   res: Response
 ) => {
   try {
+    if (!req.user) {
+      return res.status(401).json({
+        message: "Chưa đăng nhập",
+      });
+    }
+
     const branchId = Number(req.params.id);
 
-    if (!Number.isInteger(branchId)) {
+    if (!Number.isInteger(branchId) || branchId <= 0) {
       return res.status(400).json({
         message: "ID chi nhánh không hợp lệ",
       });
     }
 
-    const branch =
-      await Branch.findByPk(branchId);
+    // Kiểm tra quyền trước khi thao tác dữ liệu.
+    if (!(await canAccessBranch(req, branchId))) {
+      return res.status(403).json({
+        message: "Bạn không có quyền cập nhật chi nhánh này",
+      });
+    }
+
+    const branch = await Branch.findByPk(branchId);
 
     if (!branch) {
       return res.status(404).json({
@@ -391,9 +403,6 @@ export const updateBranch = async (
       });
     }
 
-    /**
-     * Những field được phép cập nhật.
-     */
     const allowedFields = [
       "name",
       "address",
@@ -404,59 +413,37 @@ export const updateBranch = async (
       "status",
     ] as const;
 
-    const values: Record<
-      string,
-      unknown
-    > = {};
+    const values: Record<string, unknown> = {};
 
     for (const field of allowedFields) {
-      if (
-        req.body[field] !== undefined
-      ) {
-        values[field] =
-          req.body[field];
+      if (req.body[field] !== undefined) {
+        values[field] = req.body[field];
       }
     }
 
-    /**
-     * Validate giờ mở cửa.
-     */
+    // Validate giờ mở cửa.
     if (
       values.opening_time !== undefined &&
-      !timePattern.test(
-        String(values.opening_time)
-      )
+      !timePattern.test(String(values.opening_time))
     ) {
       return res.status(400).json({
-        message:
-          "Giờ mở cửa phải theo định dạng HH:mm",
+        message: "Giờ mở cửa phải theo định dạng HH:mm",
       });
     }
 
-    /**
-     * Validate giờ đóng cửa.
-     */
+    // Validate giờ đóng cửa.
     if (
       values.closing_time !== undefined &&
-      !timePattern.test(
-        String(values.closing_time)
-      )
+      !timePattern.test(String(values.closing_time))
     ) {
       return res.status(400).json({
-        message:
-          "Giờ đóng cửa phải theo định dạng HH:mm",
+        message: "Giờ đóng cửa phải theo định dạng HH:mm",
       });
     }
 
-    /**
-     * Không có dữ liệu.
-     */
-    if (
-      Object.keys(values).length === 0
-    ) {
+    if (Object.keys(values).length === 0) {
       return res.status(400).json({
-        message:
-          "Không có dữ liệu để cập nhật",
+        message: "Không có dữ liệu để cập nhật",
       });
     }
 
@@ -466,14 +453,10 @@ export const updateBranch = async (
       data: branch,
     });
   } catch (error) {
-    console.error(
-      "UPDATE BRANCH ERROR:",
-      error
-    );
+    console.error("UPDATE BRANCH ERROR:", error);
 
     return res.status(500).json({
-      message:
-        "Không thể cập nhật chi nhánh",
+      message: "Không thể cập nhật chi nhánh",
     });
   }
 };
@@ -483,41 +466,48 @@ export const updateBranch = async (
  * UPDATE BRANCH SETTINGS
  * =========================================================
  *
- * Chỉ Admin / Chain Manager.
+ * Admin:
+ * - Cập nhật tất cả cấu hình chi nhánh.
+ *
+ * Chain Manager:
+ * - Chỉ cập nhật cấu hình chi nhánh được phân công đang hoạt động.
+ *
+ * Branch Manager:
+ * - Không có quyền gọi chức năng này.
  */
 export const updateBranchSettings = async (
-  req: Request,
+  req: AuthRequest,
   res: Response
 ) => {
   try {
-    const branchId = Number(req.params.id);
-
-    if (!Number.isInteger(branchId)) {
-      return res.status(400).json({
-        message:
-          "ID chi nhánh không hợp lệ",
+    if (!req.user) {
+      return res.status(401).json({
+        message: "Chưa đăng nhập",
       });
     }
 
-    const branch =
-      await Branch.findByPk(branchId);
+    const branchId = Number(req.params.id);
+
+    if (!Number.isInteger(branchId) || branchId <= 0) {
+      return res.status(400).json({
+        message: "ID chi nhánh không hợp lệ",
+      });
+    }
+
+    // Kiểm tra quyền trước khi tìm hoặc tạo settings.
+    if (!(await canAccessBranch(req, branchId))) {
+      return res.status(403).json({
+        message: "Bạn không có quyền cập nhật cấu hình chi nhánh này",
+      });
+    }
+
+    const branch = await Branch.findByPk(branchId);
 
     if (!branch) {
       return res.status(404).json({
-        message:
-          "Không tìm thấy chi nhánh",
+        message: "Không tìm thấy chi nhánh",
       });
     }
-
-    /**
-     * Tìm hoặc tạo settings.
-     */
-    const [settings] =
-      await BranchSetting.findOrCreate({
-        where: {
-          branch_id: branchId,
-        },
-      });
 
     const fields = [
       "default_table_duration_minutes",
@@ -525,26 +515,15 @@ export const updateBranchSettings = async (
       "reservation_lead_time_minutes",
     ] as const;
 
-    const values: Record<
-      string,
-      number
-    > = {};
+    const values: Record<string, number> = {};
 
     for (const field of fields) {
-      if (
-        req.body[field] !== undefined
-      ) {
-        const value = Number(
-          req.body[field]
-        );
+      if (req.body[field] !== undefined) {
+        const value = Number(req.body[field]);
 
-        if (
-          !Number.isInteger(value) ||
-          value <= 0
-        ) {
+        if (!Number.isInteger(value) || value <= 0) {
           return res.status(400).json({
-            message:
-              `${field} phải là số nguyên dương`,
+            message: `${field} phải là số nguyên dương`,
           });
         }
 
@@ -552,14 +531,17 @@ export const updateBranchSettings = async (
       }
     }
 
-    if (
-      Object.keys(values).length === 0
-    ) {
+    if (Object.keys(values).length === 0) {
       return res.status(400).json({
-        message:
-          "Không có dữ liệu để cập nhật",
+        message: "Không có dữ liệu để cập nhật",
       });
     }
+
+    const [settings] = await BranchSetting.findOrCreate({
+      where: {
+        branch_id: branchId,
+      },
+    });
 
     await settings.update(values);
 
@@ -567,14 +549,10 @@ export const updateBranchSettings = async (
       data: settings,
     });
   } catch (error) {
-    console.error(
-      "UPDATE BRANCH SETTINGS ERROR:",
-      error
-    );
+    console.error("UPDATE BRANCH SETTINGS ERROR:", error);
 
     return res.status(500).json({
-      message:
-        "Không thể cập nhật cấu hình chi nhánh",
+      message: "Không thể cập nhật cấu hình chi nhánh",
     });
   }
 };
@@ -585,13 +563,13 @@ export const updateBranchSettings = async (
  * =========================================================
  *
  * Admin:
- *      được xem tất cả.
+ * - Xem tất cả khu vực.
  *
  * Chain Manager:
- *      được xem tất cả.
+ * - Chỉ xem khu vực thuộc chi nhánh được phân công đang hoạt động.
  *
- * Branch Manager:
- *      chỉ được xem area của branch mình.
+ * Branch Manager / Waiter:
+ * - Chỉ xem khu vực thuộc chi nhánh của mình.
  */
 export const listAreas = async (
   req: AuthRequest,
@@ -606,56 +584,28 @@ export const listAreas = async (
 
     const branchId = Number(req.params.id);
 
-    if (!Number.isInteger(branchId)) {
+    if (!Number.isInteger(branchId) || branchId <= 0) {
       return res.status(400).json({
         message: "Chi nhánh không hợp lệ",
       });
     }
 
-    const globalRoles = ["admin", "chain_manager"];
-    const branchRoles = ["branch_manager", "waiter"];
-
-    // Admin / chain_manager được xem mọi chi nhánh
-    if (globalRoles.includes(req.user.role)) {
-      const areas = await TableArea.findAll({
-        where: {
-          branch_id: branchId,
-        },
-        order: [["id", "ASC"]],
+    if (!(await canAccessBranch(req, branchId))) {
+      return res.status(403).json({
+        message: "Bạn không có quyền xem khu vực của chi nhánh này",
       });
-
-      return res.json(areas);
     }
 
-    // branch_manager / waiter chỉ được xem chi nhánh của mình
-    if (branchRoles.includes(req.user.role)) {
-      if (!req.user.branchId) {
-        return res.status(403).json({
-          message: "Tài khoản chưa được gán chi nhánh",
-        });
-      }
-
-      if (req.user.branchId !== branchId) {
-        return res.status(403).json({
-          message: "Bạn không có quyền xem khu vực của chi nhánh khác",
-        });
-      }
-
-      const areas = await TableArea.findAll({
-        where: {
-          branch_id: req.user.branchId,
-        },
-        order: [["id", "ASC"]],
-      });
-
-      return res.json(areas);
-    }
-
-    return res.status(403).json({
-      message: "Bạn không có quyền xem khu vực",
+    const areas = await TableArea.findAll({
+      where: {
+        branch_id: branchId,
+      },
+      order: [["id", "ASC"]],
     });
-  } catch (err) {
-    console.error("LIST AREAS ERROR:", err);
+
+    return res.status(200).json(areas);
+  } catch (error) {
+    console.error("LIST AREAS ERROR:", error);
 
     return res.status(500).json({
       message: "Không thể lấy danh sách khu vực",
@@ -669,61 +619,44 @@ export const listAreas = async (
  * =========================================================
  *
  * Admin:
- *      được tạo ở tất cả branch.
+ * - Được tạo ở tất cả chi nhánh.
  *
  * Chain Manager:
- *      được tạo ở tất cả branch.
+ * - Chỉ được tạo ở chi nhánh được phân công đang hoạt động.
  *
  * Branch Manager:
- *      chỉ được tạo ở branch của mình.
+ * - Chỉ được tạo ở chi nhánh của mình.
  */
 export const createArea = async (
   req: AuthRequest,
   res: Response
 ) => {
   try {
-    const branchId = Number(
-      req.params.id
-    );
-
-    if (!Number.isInteger(branchId)) {
-      return res.status(400).json({
-        message:
-          "branch_id không hợp lệ",
-      });
-    }
-
     if (!req.user) {
       return res.status(401).json({
         message: "Chưa đăng nhập",
       });
     }
 
-    /**
-     * Branch isolation.
-     */
-    if (
-      !canAccessBranch(
-        req,
-        branchId
-      )
-    ) {
-      return res.status(403).json({
-        message:
-          "Bạn không có quyền tạo khu vực cho chi nhánh này",
+    const branchId = Number(req.params.id);
+
+    if (!Number.isInteger(branchId) || branchId <= 0) {
+      return res.status(400).json({
+        message: "branch_id không hợp lệ",
       });
     }
 
-    /**
-     * Kiểm tra branch.
-     */
-    const branch =
-      await Branch.findByPk(branchId);
+    if (!(await canAccessBranch(req, branchId))) {
+      return res.status(403).json({
+        message: "Bạn không có quyền tạo khu vực cho chi nhánh này",
+      });
+    }
+
+    const branch = await Branch.findByPk(branchId);
 
     if (!branch) {
       return res.status(404).json({
-        message:
-          "Không tìm thấy chi nhánh",
+        message: "Không tìm thấy chi nhánh",
       });
     }
 
@@ -732,65 +665,42 @@ export const createArea = async (
       sort_order,
     } = req.body;
 
-    /**
-     * Validate tên.
-     */
     if (!String(name || "").trim()) {
       return res.status(400).json({
-        message:
-          "Tên khu vực không được để trống",
+        message: "Tên khu vực không được để trống",
       });
     }
 
-    /**
-     * Validate sort_order.
-     */
     let normalizedSortOrder = 0;
 
-    if (
-      sort_order !== undefined
-    ) {
-      normalizedSortOrder =
-        Number(sort_order);
+    if (sort_order !== undefined) {
+      normalizedSortOrder = Number(sort_order);
 
       if (
-        !Number.isInteger(
-          normalizedSortOrder
-        ) ||
+        !Number.isInteger(normalizedSortOrder) ||
         normalizedSortOrder < 0
       ) {
         return res.status(400).json({
-          message:
-            "Thứ tự khu vực không hợp lệ",
+          message: "Thứ tự khu vực không hợp lệ",
         });
       }
     }
 
-    /**
-     * Tạo area.
-     */
-    const area =
-      await TableArea.create({
-        branch_id: branchId,
-        name: String(name).trim(),
-        sort_order:
-          normalizedSortOrder,
-      });
+    const area = await TableArea.create({
+      branch_id: branchId,
+      name: String(name).trim(),
+      sort_order: normalizedSortOrder,
+    });
 
     return res.status(201).json({
-      message:
-        "Tạo khu vực thành công",
+      message: "Tạo khu vực thành công",
       data: area,
     });
   } catch (error) {
-    console.error(
-      "CREATE AREA ERROR:",
-      error
-    );
+    console.error("CREATE AREA ERROR:", error);
 
     return res.status(500).json({
-      message:
-        "Không thể tạo khu vực",
+      message: "Không thể tạo khu vực",
     });
   }
 };
@@ -801,78 +711,58 @@ export const createArea = async (
  * =========================================================
  *
  * Admin:
- *      tất cả.
+ * - Được sửa tất cả khu vực.
  *
  * Chain Manager:
- *      tất cả.
+ * - Chỉ được sửa khu vực thuộc chi nhánh được phân công đang hoạt động.
  *
  * Branch Manager:
- *      chỉ branch của mình.
+ * - Chỉ được sửa khu vực thuộc chi nhánh của mình.
  */
 export const updateArea = async (
   req: AuthRequest,
   res: Response
 ) => {
   try {
-    const branchId = Number(
-      req.params.id
-    );
-
-    const areaId = Number(
-      req.params.areaId
-    );
-
-    if (!Number.isInteger(branchId)) {
-      return res.status(400).json({
-        message:
-          "branch_id không hợp lệ",
-      });
-    }
-
-    if (!Number.isInteger(areaId)) {
-      return res.status(400).json({
-        message:
-          "area_id không hợp lệ",
-      });
-    }
-
     if (!req.user) {
       return res.status(401).json({
         message: "Chưa đăng nhập",
       });
     }
 
-    /**
-     * Kiểm tra branch isolation
-     * TRƯỚC khi cho phép sửa area.
-     */
-    if (
-      !canAccessBranch(
-        req,
-        branchId
-      )
-    ) {
-      return res.status(403).json({
-        message:
-          "Bạn không có quyền thao tác khu vực của chi nhánh này",
+    const branchId = Number(req.params.id);
+    const areaId = Number(req.params.areaId);
+
+    if (!Number.isInteger(branchId) || branchId <= 0) {
+      return res.status(400).json({
+        message: "branch_id không hợp lệ",
       });
     }
 
-    /**
-     * Area bắt buộc phải thuộc đúng branch.
-     */
-    const area =
-      await TableArea.findOne({
-        where: {
-          id: areaId,
-          branch_id: branchId,
-        },
+    if (!Number.isInteger(areaId) || areaId <= 0) {
+      return res.status(400).json({
+        message: "area_id không hợp lệ",
       });
+    }
+
+    // Kiểm tra quyền chi nhánh trước khi thao tác Area.
+    if (!(await canAccessBranch(req, branchId))) {
+      return res.status(403).json({
+        message: "Bạn không có quyền thao tác khu vực của chi nhánh này",
+      });
+    }
+
+    // Area bắt buộc phải thuộc đúng chi nhánh.
+    const area = await TableArea.findOne({
+      where: {
+        id: areaId,
+        branch_id: branchId,
+      },
+    });
 
     if (!area) {
       return res.status(404).json({
-        message:
-          "Không tìm thấy khu vực",
+        message: "Không tìm thấy khu vực",
       });
     }
 
@@ -883,90 +773,48 @@ export const updateArea = async (
       status,
     } = req.body;
 
-    /**
-     * Cập nhật tên.
-     */
     if (name !== undefined) {
-      if (
-        !String(name).trim()
-      ) {
+      if (!String(name).trim()) {
         return res.status(400).json({
-          message:
-            "Tên khu vực không được để trống",
+          message: "Tên khu vực không được để trống",
         });
       }
 
-      area.name =
-        String(name).trim();
+      area.name = String(name).trim();
     }
 
-    /**
-     * Cập nhật thứ tự.
-     */
-    if (
-      sort_order !== undefined
-    ) {
-      const order =
-        Number(sort_order);
+    if (sort_order !== undefined) {
+      const order = Number(sort_order);
 
-      if (
-        !Number.isInteger(order) ||
-        order < 0
-      ) {
+      if (!Number.isInteger(order) || order < 0) {
         return res.status(400).json({
-          message:
-            "Thứ tự khu vực không hợp lệ",
+          message: "Thứ tự khu vực không hợp lệ",
         });
       }
 
       area.sort_order = order;
     }
 
-    /**
-     * Hỗ trợ is_active
-     * nếu model hiện tại sử dụng field này.
-     */
-    if (
-      is_active !== undefined
-    ) {
-      if (
-        typeof is_active !==
-        "boolean"
-      ) {
+    if (is_active !== undefined) {
+      if (typeof is_active !== "boolean") {
         return res.status(400).json({
-          message:
-            "is_active phải là boolean",
+          message: "is_active phải là boolean",
         });
       }
 
-      area.is_active =
-        is_active;
+      area.is_active = is_active;
     }
 
-    /**
-     * Giữ tương thích với frontend cũ nếu gửi status hoặc is_active.
-     * Model thực tế chỉ có is_active, nên không được gán status.
-     */
-    if (
-      status !== undefined &&
-      is_active === undefined
-    ) {
-      if (
-        typeof status === "boolean"
-      ) {
+    // Tương thích với frontend cũ gửi status.
+    // Model sử dụng is_active, không gán trực tiếp status.
+    if (status !== undefined && is_active === undefined) {
+      if (typeof status === "boolean") {
         area.is_active = status;
-      } else if (
-        typeof status === "string"
-      ) {
-        const normalized =
-          status.toLowerCase();
+      } else if (typeof status === "string") {
+        const normalized = status.toLowerCase();
 
-        if (
-          normalized === "active" ||
-          normalized === "inactive"
-        ) {
-          area.is_active =
-            normalized === "active";
+        if (normalized === "active" || normalized === "inactive") {
+          area.is_active = normalized === "active";
         }
       }
     }
@@ -974,19 +822,14 @@ export const updateArea = async (
     await area.save();
 
     return res.status(200).json({
-      message:
-        "Cập nhật khu vực thành công",
+      message: "Cập nhật khu vực thành công",
       data: area,
     });
   } catch (error) {
-    console.error(
-      "UPDATE AREA ERROR:",
-      error
-    );
+    console.error("UPDATE AREA ERROR:", error);
 
     return res.status(500).json({
-      message:
-        "Không thể cập nhật khu vực",
+      message: "Không thể cập nhật khu vực",
     });
   }
 };
@@ -996,84 +839,63 @@ export const updateArea = async (
  * DELETE AREA
  * =========================================================
  *
- * Không cho xóa area nếu vẫn còn bàn.
+ * Không cho xóa Area nếu vẫn còn bàn.
+ *
+ * Quyền truy cập:
+ * - Admin: tất cả chi nhánh.
+ * - Chain Manager: chi nhánh được phân công đang hoạt động.
+ * - Branch Manager: chi nhánh của mình.
  */
 export const deleteArea = async (
   req: AuthRequest,
   res: Response
 ) => {
   try {
-    const branchId = Number(
-      req.params.id
-    );
-
-    const areaId = Number(
-      req.params.areaId
-    );
-
-    if (!Number.isInteger(branchId)) {
-      return res.status(400).json({
-        message:
-          "branch_id không hợp lệ",
-      });
-    }
-
-    if (!Number.isInteger(areaId)) {
-      return res.status(400).json({
-        message:
-          "area_id không hợp lệ",
-      });
-    }
-
     if (!req.user) {
       return res.status(401).json({
         message: "Chưa đăng nhập",
       });
     }
 
-    /**
-     * Branch isolation.
-     */
-    if (
-      !canAccessBranch(
-        req,
-        branchId
-      )
-    ) {
-      return res.status(403).json({
-        message:
-          "Bạn không có quyền xóa khu vực của chi nhánh này",
+    const branchId = Number(req.params.id);
+    const areaId = Number(req.params.areaId);
+
+    if (!Number.isInteger(branchId) || branchId <= 0) {
+      return res.status(400).json({
+        message: "branch_id không hợp lệ",
       });
     }
 
-    /**
-     * Area phải thuộc đúng branch.
-     */
-    const area =
-      await TableArea.findOne({
-        where: {
-          id: areaId,
-          branch_id: branchId,
-        },
+    if (!Number.isInteger(areaId) || areaId <= 0) {
+      return res.status(400).json({
+        message: "area_id không hợp lệ",
       });
+    }
+
+    if (!(await canAccessBranch(req, branchId))) {
+      return res.status(403).json({
+        message: "Bạn không có quyền xóa khu vực của chi nhánh này",
+      });
+    }
+
+    const area = await TableArea.findOne({
+      where: {
+        id: areaId,
+        branch_id: branchId,
+      },
+    });
 
     if (!area) {
       return res.status(404).json({
-        message:
-          "Không tìm thấy khu vực",
+        message: "Không tìm thấy khu vực",
       });
     }
 
-    /**
-     * Không cho xóa area nếu
-     * vẫn còn bàn.
-     */
-    const tableCount =
-      await Table.count({
-        where: {
-          area_id: areaId,
-        },
-      });
+    const tableCount = await Table.count({
+      where: {
+        area_id: areaId,
+      },
+    });
 
     if (tableCount > 0) {
       return res.status(400).json({
@@ -1085,32 +907,21 @@ export const deleteArea = async (
     await area.destroy();
 
     return res.status(200).json({
-      message:
-        "Xóa khu vực thành công",
+      message: "Xóa khu vực thành công",
     });
   } catch (error) {
-    console.error(
-      "DELETE AREA ERROR:",
-      error
-    );
+    console.error("DELETE AREA ERROR:", error);
 
     return res.status(500).json({
-      message:
-        "Không thể xóa khu vực",
+      message: "Không thể xóa khu vực",
     });
   }
 };
 
 /**
  * =========================================================
- * ASSIGN STAFF TO BRANCH
+ * PARSE OPTIONAL BOOLEAN
  * =========================================================
- *
- * Chức năng này chỉ dành cho:
- * - admin
- * - chain_manager
- *
- * Router phải bảo vệ bằng requireChainManager.
  */
 const parseOptionalBoolean = (
   value: unknown
@@ -1133,7 +944,20 @@ const parseOptionalBoolean = (
   return null;
 };
 
-
+/**
+ * =========================================================
+ * ASSIGN STAFF TO BRANCH
+ * =========================================================
+ *
+ * Chỉ Admin và Chain Manager được phép.
+ *
+ * Admin:
+ * - Được phân công nhân viên vào tất cả chi nhánh.
+ *
+ * Chain Manager:
+ * - Chỉ được phân công nhân viên vào chi nhánh
+ *   mà mình đang được phân công quản lý.
+ */
 export const assignStaff = async (
   req: AuthRequest,
   res: Response
@@ -1146,41 +970,23 @@ export const assignStaff = async (
         message: "Chưa đăng nhập",
       });
     }
-    const branchId = Number(
-      req.params.id
-    );
 
-    const userId = Number(
-      req.body.user_id
-    );
+    const branchId = Number(req.params.id);
+    const userId = Number(req.body.user_id);
 
-    if (!Number.isInteger(branchId)) {
+    if (!Number.isInteger(branchId) || branchId <= 0) {
       return res.status(400).json({
-        message:
-          "ID chi nhánh không hợp lệ",
+        message: "ID chi nhánh không hợp lệ",
       });
     }
 
-    if (!Number.isInteger(userId)) {
+    if (!Number.isInteger(userId) || userId <= 0) {
       return res.status(400).json({
-        message:
-          "user_id không hợp lệ",
+        message: "user_id không hợp lệ",
       });
     }
 
-    const [branch, user] =
-      await Promise.all([
-        Branch.findByPk(branchId),
-        User.findByPk(userId),
-      ]);
-
-    if (!branch || !user) {
-      return res.status(404).json({
-        message:
-          "Không tìm thấy chi nhánh hoặc nhân viên",
-      });
-    }
-
+    // Kiểm tra quyền trước khi thao tác phân công.
     if (currentUser.role === "chain_manager") {
       const managedBranch = await StaffBranch.findOne({
         where: {
@@ -1196,6 +1002,18 @@ export const assignStaff = async (
         });
       }
     }
+
+    const [branch, user] = await Promise.all([
+      Branch.findByPk(branchId),
+      User.findByPk(userId),
+    ]);
+
+    if (!branch || !user) {
+      return res.status(404).json({
+        message: "Không tìm thấy chi nhánh hoặc nhân viên",
+      });
+    }
+
     const isPrimaryValue = parseOptionalBoolean(
       req.body?.is_primary
     );
@@ -1222,9 +1040,13 @@ export const assignStaff = async (
       });
     }
 
+    // Nếu đặt chi nhánh này làm chi nhánh chính,
+    // bỏ trạng thái chính ở các phân công khác của nhân viên.
     if (isPrimary) {
       await StaffBranch.update(
-        { is_primary: false },
+        {
+          is_primary: false,
+        },
         {
           where: {
             user_id: userId,
@@ -1233,15 +1055,12 @@ export const assignStaff = async (
         }
       );
     }
-    const [
-      assignment,
-      created,
-    ] = await StaffBranch.findOrCreate({
+
+    const [assignment, created] = await StaffBranch.findOrCreate({
       where: {
         branch_id: branchId,
         user_id: userId,
       },
-
       defaults: {
         branch_id: branchId,
         user_id: userId,
@@ -1250,23 +1069,22 @@ export const assignStaff = async (
       },
     });
 
-    /**
-     * Nếu assignment đã tồn tại
-     * thì cập nhật.
-     */
+    // Nếu phân công đã tồn tại thì cập nhật.
     if (!created) {
       await assignment.update({
         is_primary: isPrimary,
         is_active: isActive,
       });
     }
-    
+
+    // Đồng bộ branch_id chính trên tài khoản nhân viên.
     if (isPrimary) {
       await user.update({
         branch_id: branchId,
       });
     }
 
+    // Thông báo thay đổi phân công qua Socket.IO.
     try {
       getIO()
         .to(`user:${userId}`)
@@ -1283,24 +1101,29 @@ export const assignStaff = async (
       );
     }
 
-    return res.status(
-      created ? 201 : 200
-    ).json({
+    return res.status(created ? 201 : 200).json({
       data: assignment,
     });
   } catch (error) {
-    console.error(
-      "ASSIGN STAFF ERROR:",
-      error
-    );
+    console.error("ASSIGN STAFF ERROR:", error);
 
     return res.status(500).json({
-      message:
-        "Không thể phân công nhân viên",
+      message: "Không thể phân công nhân viên",
     });
   }
 };
 
+/**
+ * =========================================================
+ * GET STAFF BRANCHES
+ * =========================================================
+ *
+ * Admin:
+ * - Xem toàn bộ phân công của nhân viên.
+ *
+ * Chain Manager:
+ * - Chỉ xem phân công thuộc các chi nhánh mình đang quản lý.
+ */
 export const getStaffBranches = async (
   req: AuthRequest,
   res: Response
@@ -1328,8 +1151,6 @@ export const getStaffBranches = async (
       });
     }
 
-    // Admin được xem toàn bộ phân công của nhân viên.
-    // Chain Manager chỉ được xem phân công thuộc các chi nhánh mình quản lý.
     let branchIds: number[] | null = null;
 
     if (req.user.role === "chain_manager") {

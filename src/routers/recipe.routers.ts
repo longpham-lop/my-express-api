@@ -1,3 +1,4 @@
+
 import { Router } from "express";
 
 import {
@@ -13,9 +14,7 @@ import { requireRole } from "../middlewares/role.middleware";
 
 const router = Router();
 
-/*
- * Xem toàn bộ recipe
- */
+// Xem toàn bộ công thức
 router.get(
   "/",
   authMiddleware,
@@ -29,9 +28,7 @@ router.get(
   getAllRecipes
 );
 
-/*
- * Xem công thức của một món
- */
+// Xem công thức theo món
 router.get(
   "/menu/:menuItemId",
   authMiddleware,
@@ -45,45 +42,27 @@ router.get(
   getRecipeByMenu
 );
 
-/*
- * Thêm nguyên liệu vào công thức
- */
+// Chỉ Admin được thêm nguyên liệu vào công thức dùng chung
 router.post(
   "/",
   authMiddleware,
-  requireRole(
-    "admin",
-    "chain_manager",
-    "branch_manager"
-  ),
+  requireRole("admin"),
   createRecipeItem
 );
 
-/*
- * Sửa định lượng
- */
+// Chỉ Admin được sửa công thức dùng chung
 router.put(
   "/:id",
   authMiddleware,
-  requireRole(
-    "admin",
-    "chain_manager",
-    "branch_manager"
-  ),
+  requireRole("admin"),
   updateRecipeItem
 );
 
-/*
- * Xóa nguyên liệu khỏi công thức
- */
+// Chỉ Admin được xóa nguyên liệu khỏi công thức dùng chung
 router.delete(
   "/:id",
   authMiddleware,
-  requireRole(
-    "admin",
-    "chain_manager",
-    "branch_manager"
-  ),
+  requireRole("admin"),
   deleteRecipeItem
 );
 

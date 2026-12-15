@@ -1,14 +1,13 @@
 
-import { Request, Response } from "express";
+import { Response } from "express";
 import { Op } from "sequelize";
 
 import sequelize from "../config/db";
 import BranchInventory from "../models/BranchInventory";
 import Branch from "../models/Branch";
 import Ingredient from "../models/Ingredient";
+import StaffBranch from "../models/StaffBranch";
 import { AuthRequest } from "../middlewares/auth.middleware";
-
-const GLOBAL_ROLES = ["admin", "chain_manager"];
 
 const getLowStockInventory = async (
   req: AuthRequest,
@@ -21,32 +20,83 @@ const getLowStockInventory = async (
       });
     }
 
+    const role = req.user.role;
     const whereCondition: Record<string, unknown> = {};
 
-    // Admin và quản lý chuỗi có thể lọc theo chi nhánh.
-    if (GLOBAL_ROLES.includes(req.user.role)) {
-      if (req.query.branch_id !== undefined) {
-        const branchId = Number(req.query.branch_id);
+    // Kiểm tra branch_id nếu người dùng truyền lên.
+    let requestedBranchId: number | undefined;
 
-        if (!Number.isInteger(branchId) || branchId <= 0) {
-          return res.status(400).json({
-            message: "branch_id không hợp lệ",
+    if (req.query.branch_id !== undefined) {
+      requestedBranchId = Number(req.query.branch_id);
+
+      if (
+        !Number.isInteger(requestedBranchId) ||
+        requestedBranchId <= 0
+      ) {
+        return res.status(400).json({
+          message: "branch_id không hợp lệ",
+        });
+      }
+    }
+
+    // ADMIN: được xem toàn bộ chi nhánh.
+    if (role === "admin") {
+      if (requestedBranchId !== undefined) {
+        whereCondition.branch_id = requestedBranchId;
+      }
+    }
+
+    // CHAIN_MANAGER: chỉ xem các chi nhánh được phân công
+    // và đang có trạng thái is_active = true.
+    else if (role === "chain_manager") {
+      const staffBranches = await StaffBranch.findAll({
+        where: {
+          user_id: req.user.id,
+          is_active: true,
+        },
+        attributes: ["branch_id"],
+      });
+
+      const allowedBranchIds = staffBranches.map(
+        (item) => Number(item.branch_id)
+      );
+
+      if (requestedBranchId !== undefined) {
+        if (!allowedBranchIds.includes(requestedBranchId)) {
+          return res.status(403).json({
+            message: "Bạn không có quyền xem tồn kho của chi nhánh này",
           });
         }
 
-        whereCondition.branch_id = branchId;
+        whereCondition.branch_id = requestedBranchId;
+      } else {
+        whereCondition.branch_id = {
+          [Op.in]: allowedBranchIds,
+        };
       }
-    } else {
-      // Các vai trò còn lại chỉ xem kho chi nhánh của mình.
-      const branchId = Number(req.user.branchId);
+    }
 
-      if (!Number.isInteger(branchId) || branchId <= 0) {
+    // BRANCH_MANAGER, KITCHEN và các vai trò không có
+    // quyền xem toàn hệ thống: chỉ xem chi nhánh của mình.
+    else {
+      const ownBranchId = Number(req.user.branchId);
+
+      if (!Number.isInteger(ownBranchId) || ownBranchId <= 0) {
         return res.status(403).json({
           message: "Tài khoản chưa được gán chi nhánh",
         });
       }
 
-      whereCondition.branch_id = branchId;
+      if (
+        requestedBranchId !== undefined &&
+        requestedBranchId !== ownBranchId
+      ) {
+        return res.status(403).json({
+          message: "Bạn không có quyền xem tồn kho của chi nhánh này",
+        });
+      }
+
+      whereCondition.branch_id = ownBranchId;
     }
 
     const lowStockItems = await BranchInventory.findAll({

@@ -1,3 +1,4 @@
+
 import { Response } from "express";
 
 import RecipeItem from "../models/RecipeItem";
@@ -5,10 +6,6 @@ import MenuItem from "../models/Menu";
 import Ingredient from "../models/Ingredient";
 
 import { AuthRequest } from "../middlewares/auth.middleware";
-
-/* =========================================================
-   ROLE
-========================================================= */
 
 const VIEW_ROLES = [
   "admin",
@@ -18,11 +15,13 @@ const VIEW_ROLES = [
   "kitchen",
 ];
 
-const MANAGE_ROLES = [
-  "admin",
-  "chain_manager",
-  "branch_manager",
-];
+const canViewRecipes = (role: string): boolean => {
+  return VIEW_ROLES.includes(role);
+};
+
+const canManageRecipes = (role: string): boolean => {
+  return role === "admin";
+};
 
 /* =========================================================
    GET ALL RECIPES
@@ -40,7 +39,7 @@ export const getAllRecipes = async (
       });
     }
 
-    if (!VIEW_ROLES.includes(req.user.role)) {
+    if (!canViewRecipes(req.user.role)) {
       return res.status(403).json({
         message: "Bạn không có quyền xem công thức",
       });
@@ -68,7 +67,7 @@ export const getAllRecipes = async (
       order: [["id", "ASC"]],
     });
 
-    return res.json(recipes);
+    return res.status(200).json(recipes);
   } catch (error) {
     console.error("GET ALL RECIPES ERROR:", error);
 
@@ -94,7 +93,7 @@ export const getRecipeByMenu = async (
       });
     }
 
-    if (!VIEW_ROLES.includes(req.user.role)) {
+    if (!canViewRecipes(req.user.role)) {
       return res.status(403).json({
         message: "Bạn không có quyền xem công thức",
       });
@@ -102,7 +101,10 @@ export const getRecipeByMenu = async (
 
     const menuItemId = Number(req.params.menuItemId);
 
-    if (!Number.isInteger(menuItemId)) {
+    if (
+      !Number.isInteger(menuItemId) ||
+      menuItemId <= 0
+    ) {
       return res.status(400).json({
         message: "menuItemId không hợp lệ",
       });
@@ -120,7 +122,6 @@ export const getRecipeByMenu = async (
       where: {
         menu_item_id: menuItemId,
       },
-
       include: [
         {
           model: Ingredient,
@@ -134,11 +135,10 @@ export const getRecipeByMenu = async (
           ],
         },
       ],
-
       order: [["id", "ASC"]],
     });
 
-    return res.json({
+    return res.status(200).json({
       menu: {
         id: menu.id,
         name: menu.name,
@@ -170,9 +170,9 @@ export const createRecipeItem = async (
       });
     }
 
-    if (!MANAGE_ROLES.includes(req.user.role)) {
+    if (!canManageRecipes(req.user.role)) {
       return res.status(403).json({
-        message: "Bạn không có quyền tạo công thức",
+        message: "Chỉ Admin được quyền tạo công thức dùng chung",
       });
     }
 
@@ -182,9 +182,9 @@ export const createRecipeItem = async (
       quantity,
       unit,
     } = req.body as {
-      menu_item_id?: number;
-      ingredient_id?: number;
-      quantity?: number;
+      menu_item_id?: number | string;
+      ingredient_id?: number | string;
+      quantity?: number | string;
       unit?: string;
     };
 
@@ -192,17 +192,19 @@ export const createRecipeItem = async (
     const ingredientId = Number(ingredient_id);
     const parsedQuantity = Number(quantity);
 
-    /* =====================================================
-       VALIDATE
-    ===================================================== */
-
-    if (!Number.isInteger(menuItemId)) {
+    if (
+      !Number.isInteger(menuItemId) ||
+      menuItemId <= 0
+    ) {
       return res.status(400).json({
         message: "menu_item_id không hợp lệ",
       });
     }
 
-    if (!Number.isInteger(ingredientId)) {
+    if (
+      !Number.isInteger(ingredientId) ||
+      ingredientId <= 0
+    ) {
       return res.status(400).json({
         message: "ingredient_id không hợp lệ",
       });
@@ -217,15 +219,14 @@ export const createRecipeItem = async (
       });
     }
 
-    if (!unit || !unit.trim()) {
+    if (
+      typeof unit !== "string" ||
+      !unit.trim()
+    ) {
       return res.status(400).json({
         message: "unit là bắt buộc",
       });
     }
-
-    /* =====================================================
-       CHECK MENU
-    ===================================================== */
 
     const menu = await MenuItem.findByPk(menuItemId);
 
@@ -234,10 +235,6 @@ export const createRecipeItem = async (
         message: "Không tìm thấy món ăn",
       });
     }
-
-    /* =====================================================
-       CHECK INGREDIENT
-    ===================================================== */
 
     const ingredient = await Ingredient.findByPk(
       ingredientId
@@ -255,10 +252,6 @@ export const createRecipeItem = async (
       });
     }
 
-    /* =====================================================
-       CHECK DUPLICATE
-    ===================================================== */
-
     const existed = await RecipeItem.findOne({
       where: {
         menu_item_id: menuItemId,
@@ -268,14 +261,9 @@ export const createRecipeItem = async (
 
     if (existed) {
       return res.status(409).json({
-        message:
-          "Nguyên liệu này đã tồn tại trong công thức món",
+        message: "Nguyên liệu này đã tồn tại trong công thức món",
       });
     }
-
-    /* =====================================================
-       CREATE
-    ===================================================== */
 
     const recipeItem = await RecipeItem.create({
       menu_item_id: menuItemId,
@@ -313,15 +301,15 @@ export const updateRecipeItem = async (
       });
     }
 
-    if (!MANAGE_ROLES.includes(req.user.role)) {
+    if (!canManageRecipes(req.user.role)) {
       return res.status(403).json({
-        message: "Bạn không có quyền sửa công thức",
+        message: "Chỉ Admin được quyền sửa công thức dùng chung",
       });
     }
 
     const id = Number(req.params.id);
 
-    if (!Number.isInteger(id)) {
+    if (!Number.isInteger(id) || id <= 0) {
       return res.status(400).json({
         message: "ID công thức không hợp lệ",
       });
@@ -339,7 +327,7 @@ export const updateRecipeItem = async (
       quantity,
       unit,
     } = req.body as {
-      quantity?: number;
+      quantity?: number | string;
       unit?: string;
     };
 
@@ -364,7 +352,10 @@ export const updateRecipeItem = async (
     }
 
     if (unit !== undefined) {
-      if (!unit.trim()) {
+      if (
+        typeof unit !== "string" ||
+        !unit.trim()
+      ) {
         return res.status(400).json({
           message: "unit không được để trống",
         });
@@ -373,9 +364,15 @@ export const updateRecipeItem = async (
       updateData.unit = unit.trim();
     }
 
+    if (Object.keys(updateData).length === 0) {
+      return res.status(400).json({
+        message: "Không có dữ liệu hợp lệ để cập nhật",
+      });
+    }
+
     await recipeItem.update(updateData);
 
-    return res.json({
+    return res.status(200).json({
       message: "Cập nhật công thức thành công",
       data: recipeItem,
     });
@@ -404,15 +401,15 @@ export const deleteRecipeItem = async (
       });
     }
 
-    if (!MANAGE_ROLES.includes(req.user.role)) {
+    if (!canManageRecipes(req.user.role)) {
       return res.status(403).json({
-        message: "Bạn không có quyền xóa công thức",
+        message: "Chỉ Admin được quyền xóa công thức dùng chung",
       });
     }
 
     const id = Number(req.params.id);
 
-    if (!Number.isInteger(id)) {
+    if (!Number.isInteger(id) || id <= 0) {
       return res.status(400).json({
         message: "ID công thức không hợp lệ",
       });
@@ -428,7 +425,7 @@ export const deleteRecipeItem = async (
 
     await recipeItem.destroy();
 
-    return res.json({
+    return res.status(200).json({
       message: "Xóa nguyên liệu khỏi công thức thành công",
     });
   } catch (error) {

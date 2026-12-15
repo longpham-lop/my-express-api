@@ -6,7 +6,7 @@ import { Op } from "sequelize";
 /* ================= CREATE ================= */
 export const createMenuItem = async (req: Request, res: Response) => {
   try {
-    const { name, price, category_id, description, image } = req.body;
+    const { name, price, category_id, description, image, recipe_calculation_type, batch_yield, } = req.body;
 
     if (!name || !price || !category_id) {
       return res.status(400).json({
@@ -19,12 +19,50 @@ export const createMenuItem = async (req: Request, res: Response) => {
       return res.status(404).json({ message: "Category not found" });
     }
     console.log(req.body);
+
+    const calculationType =
+      recipe_calculation_type ?? "per_serving";
+
+    const parsedBatchYield =
+      batch_yield === undefined || batch_yield === null || batch_yield === ""
+        ? null
+        : Number(batch_yield);
+
+    if (
+      calculationType !== "per_serving" &&
+      calculationType !== "per_batch"
+    ) {
+      return res.status(400).json({
+        message: "Cách định lượng không hợp lệ",
+      });
+    }
+
+    if (
+      calculationType === "per_batch" &&
+      (
+        parsedBatchYield === null ||
+        !Number.isFinite(parsedBatchYield) ||
+        parsedBatchYield <= 0
+      )
+    ) {
+      return res.status(400).json({
+        message: "Số suất thành phẩm mỗi mẻ phải lớn hơn 0",
+      });
+    }
+
+    if (calculationType === "per_serving" && parsedBatchYield !== null) {
+      return res.status(400).json({
+        message: "Món tính theo suất không cần khai báo số suất mỗi mẻ",
+      });
+    }
     const item = await MenuItem.create({
       name,
       price,
       category_id,
       description,
       image,
+      recipe_calculation_type: calculationType,
+      batch_yield: parsedBatchYield,
     });
 
     return res.status(201).json({
@@ -34,6 +72,7 @@ export const createMenuItem = async (req: Request, res: Response) => {
   } catch (err: any) {
     return res.status(500).json({ message: err.message });
   }
+  
 };
 
 /* ================= GET ALL ================= */
@@ -116,20 +155,27 @@ export const getMenuItemById = async (req: Request, res: Response) => {
       include: [
         {
           model: Category,
+          as: "category",
         },
       ],
     });
 
     if (!item) {
-      return res.status(404).json({ message: "Menu item not found" });
+      return res.status(404).json({
+        message: "Menu item not found",
+      });
     }
 
     return res.json(item);
-  } catch (err: any) {
-    return res.status(500).json({ message: err.message });
+  } catch (err: unknown) {
+    console.error("GET MENU ITEM BY ID ERROR:", err);
+
+    const message =
+      err instanceof Error ? err.message : "Unknown server error";
+
+    return res.status(500).json({ message });
   }
 };
-
 /* ================= UPDATE ================= */
 export const updateMenuItem = async (req: Request, res: Response) => {
   try {
@@ -140,7 +186,68 @@ export const updateMenuItem = async (req: Request, res: Response) => {
       return res.status(404).json({ message: "Menu item not found" });
     }
 
-    await item.update(req.body);
+    const {
+      recipe_calculation_type,
+      batch_yield,
+    } = req.body;
+
+    const updateData = { ...req.body };
+
+    if (
+      recipe_calculation_type !== undefined ||
+      batch_yield !== undefined
+    ) {
+      const calculationType =
+        recipe_calculation_type ??
+        item.recipe_calculation_type ??
+        "per_serving";
+
+      const rawBatchYield =
+        batch_yield !== undefined
+          ? batch_yield
+          : item.batch_yield;
+
+      const parsedBatchYield =
+        rawBatchYield === null || rawBatchYield === ""
+          ? null
+          : Number(rawBatchYield);
+
+      if (
+        calculationType !== "per_serving" &&
+        calculationType !== "per_batch"
+      ) {
+        return res.status(400).json({
+          message: "Cách định lượng không hợp lệ",
+        });
+      }
+
+      if (
+        calculationType === "per_batch" &&
+        (
+          parsedBatchYield === null ||
+          !Number.isFinite(parsedBatchYield) ||
+          parsedBatchYield <= 0
+        )
+      ) {
+        return res.status(400).json({
+          message: "Số suất thành phẩm mỗi mẻ phải lớn hơn 0",
+        });
+      }
+
+      if (
+        calculationType === "per_serving" &&
+        parsedBatchYield !== null
+      ) {
+        return res.status(400).json({
+          message: "Món tính theo suất không cần khai báo số suất mỗi mẻ",
+        });
+      }
+
+      updateData.recipe_calculation_type = calculationType;
+      updateData.batch_yield = parsedBatchYield;
+    }
+
+    await item.update(updateData);
 
     return res.json({
       message: "Menu item updated successfully",

@@ -1,31 +1,79 @@
+
 import { Response } from "express";
+import { Op, UniqueConstraintError } from "sequelize";
+
 import BranchInventory from "../models/BranchInventory";
 import Branch from "../models/Branch";
 import Ingredient from "../models/Ingredient";
-import { AuthRequest } from "../middlewares/auth.middleware";
-import sequelize from "../config/db";
-import { UniqueConstraintError } from "sequelize";
+import StaffBranch from "../models/StaffBranch";
 import InventoryTransaction from "../models/InventoryTransaction";
 
-const GLOBAL_ROLES = ["admin", "chain_manager"];
-const MANAGE_ROLES = ["admin", "chain_manager", "branch_manager"];
+import type { AuthRequest } from "../middlewares/auth.middleware";
+import sequelize from "../config/db";
 
-const canAccessBranch = (
-  role: string,
-  userBranchId: number | null,
-  branchId: number
-) => {
-  if (GLOBAL_ROLES.includes(role)) {
-    return true;
-  }
+const MANAGE_ROLES = [
+  "admin",
+  "chain_manager",
+  "branch_manager",
+];
 
-  return userBranchId === branchId;
-};
 const isPositiveInteger = (value: number): boolean =>
   Number.isSafeInteger(value) && value > 0;
 
 const isValidQuantity = (value: number): boolean =>
   Number.isFinite(value) && value >= 0;
+
+/**
+ * Kiểm tra quyền truy cập một chi nhánh.
+ *
+ * Admin: toàn hệ thống.
+ * Chain Manager: chỉ chi nhánh được phân công và đang hoạt động.
+ * Branch Manager / Waiter / Kitchen: chỉ chi nhánh của mình.
+ */
+const canAccessBranch = async (
+  req: AuthRequest,
+  branchId: number
+): Promise<boolean> => {
+  if (!req.user) return false;
+
+  const {
+    id: userId,
+    role,
+    branchId: userBranchId,
+  } = req.user;
+
+  if (role === "admin") {
+    return true;
+  }
+
+  if (role === "chain_manager") {
+    const assignment = await StaffBranch.findOne({
+      where: {
+        user_id: userId,
+        branch_id: branchId,
+        is_active: true,
+      },
+      attributes: ["id"],
+    });
+
+    return Boolean(assignment);
+  }
+
+  if (
+    role === "branch_manager" ||
+    role === "waiter" ||
+    role === "kitchen"
+  ) {
+    return (
+      userBranchId !== null &&
+      userBranchId !== undefined &&
+      Number(userBranchId) === branchId
+    );
+  }
+
+  return false;
+};
+
 /* =========================================================
    GET ALL INVENTORY
 ========================================================= */
@@ -41,15 +89,16 @@ export const getAllInventory = async (
       });
     }
 
-    const { role, branchId } = req.user;
+    const { role, id: userId, branchId } = req.user;
 
     const where: {
-      branch_id?: number;
+      branch_id?: number | {
+        [Op.in]: number[];
+      };
     } = {};
 
-    // Admin / chain_manager:
-    // có thể xem tất cả hoặc lọc theo branch_id
-    if (GLOBAL_ROLES.includes(role)) {
+    // Admin: xem toàn hệ thống hoặc lọc theo chi nhánh.
+    if (role === "admin") {
       if (req.query.branch_id !== undefined) {
         const requestedBranch = req.query.branch_id;
 
@@ -63,6 +112,7 @@ export const getAllInventory = async (
         }
 
         const requestedBranchId = Number(requestedBranch);
+
         if (!isPositiveInteger(requestedBranchId)) {
           return res.status(400).json({
             message: "branch_id không hợp lệ",
@@ -71,20 +121,107 @@ export const getAllInventory = async (
 
         where.branch_id = requestedBranchId;
       }
-    } else {
-      // Branch manager / waiter / kitchen chỉ xem kho của chi nhánh mình.
-      if (!branchId) {
+    }
+
+    // Chain Manager: chỉ xem các chi nhánh được phân công
+    // và đang hoạt động.
+    else if (role === "chain_manager") {
+      const assignments = await StaffBranch.findAll({
+        where: {
+          user_id: userId,
+          is_active: true,
+        },
+        attributes: ["branch_id"],
+      });
+
+      const assignedBranchIds = [
+        ...new Set(
+          assignments.map((item) => Number(item.branch_id))
+        ),
+      ];
+
+      if (req.query.branch_id !== undefined) {
+        const requestedBranch = req.query.branch_id;
+
+        if (
+          typeof requestedBranch !== "string" ||
+          !/^[1-9]\d*$/.test(requestedBranch)
+        ) {
+          return res.status(400).json({
+            message: "branch_id không hợp lệ",
+          });
+        }
+
+        const requestedBranchId = Number(requestedBranch);
+
+        if (!isPositiveInteger(requestedBranchId)) {
+          return res.status(400).json({
+            message: "branch_id không hợp lệ",
+          });
+        }
+
+        if (!assignedBranchIds.includes(requestedBranchId)) {
+          return res.status(403).json({
+            message: "Bạn không có quyền xem tồn kho của chi nhánh này",
+          });
+        }
+
+        where.branch_id = requestedBranchId;
+      } else {
+        if (assignedBranchIds.length === 0) {
+          return res.status(200).json([]);
+        }
+
+        where.branch_id = {
+          [Op.in]: assignedBranchIds,
+        };
+      }
+    }
+
+    // Branch Manager / Waiter / Kitchen:
+    // chỉ xem kho của chi nhánh được gán.
+    else if (
+      role === "branch_manager" ||
+      role === "waiter" ||
+      role === "kitchen"
+    ) {
+      if (
+        branchId === null ||
+        branchId === undefined
+      ) {
         return res.status(403).json({
           message: "Tài khoản chưa được gán chi nhánh",
         });
       }
 
-      where.branch_id = branchId;
+      if (req.query.branch_id !== undefined) {
+        const requestedBranch = req.query.branch_id;
+
+        if (
+          typeof requestedBranch !== "string" ||
+          !/^[1-9]\d*$/.test(requestedBranch)
+        ) {
+          return res.status(400).json({
+            message: "branch_id không hợp lệ",
+          });
+        }
+
+        if (Number(requestedBranch) !== Number(branchId)) {
+          return res.status(403).json({
+            message: "Bạn không có quyền xem tồn kho của chi nhánh này",
+          });
+        }
+      }
+
+      where.branch_id = Number(branchId);
+    } else {
+      return res.status(403).json({
+        message: "Bạn không có quyền xem tồn kho",
+      });
     }
 
     const inventory = await BranchInventory.findAll({
       where,
-
       include: [
         {
           model: Branch,
@@ -109,7 +246,6 @@ export const getAllInventory = async (
           ],
         },
       ],
-
       order: [["id", "ASC"]],
     });
 
@@ -140,7 +276,7 @@ export const getInventoryById = async (
 
     const id = Number(req.params.id);
 
-    if (!Number.isInteger(id)) {
+    if (!isPositiveInteger(id)) {
       return res.status(400).json({
         message: "ID tồn kho không hợp lệ",
       });
@@ -179,9 +315,8 @@ export const getInventoryById = async (
       });
     }
 
-    const allowed = canAccessBranch(
-      req.user.role,
-      req.user.branchId,
+    const allowed = await canAccessBranch(
+      req,
       inventory.branch_id
     );
 
@@ -234,35 +369,34 @@ export const createInventory = async (
     const stockQuantity = Number(quantity);
     const minimumStock = Number(minimum_stock ?? 0);
 
-    if (!Number.isInteger(branchId)) {
+    if (!isPositiveInteger(branchId)) {
       return res.status(400).json({
         message: "branch_id không hợp lệ",
       });
     }
 
-    if (!Number.isInteger(ingredientId)) {
+    if (!isPositiveInteger(ingredientId)) {
       return res.status(400).json({
         message: "ingredient_id không hợp lệ",
       });
     }
 
-    if (!Number.isFinite(stockQuantity) || stockQuantity < 0) {
+    if (!isValidQuantity(stockQuantity)) {
       return res.status(400).json({
         message: "quantity phải lớn hơn hoặc bằng 0",
       });
     }
 
-    if (!Number.isFinite(minimumStock) || minimumStock < 0) {
+    if (!isValidQuantity(minimumStock)) {
       return res.status(400).json({
         message: "minimum_stock không hợp lệ",
       });
     }
 
-    // Branch manager chỉ được thao tác chi nhánh của mình
-    if (
-      req.user.role === "branch_manager" &&
-      req.user.branchId !== branchId
-    ) {
+    // Kiểm tra quyền trước khi truy cập dữ liệu chi nhánh.
+    const allowed = await canAccessBranch(req, branchId);
+
+    if (!allowed) {
       return res.status(403).json({
         message: "Bạn không có quyền thao tác chi nhánh này",
       });
@@ -290,52 +424,50 @@ export const createInventory = async (
       });
     }
 
-     
-try {
-  const inventory = await sequelize.transaction(
-    async (transaction) => {
-      const existing = await BranchInventory.findOne({
-        where: {
-          branch_id: branchId,
-          ingredient_id: ingredientId,
-        },
-        transaction,
-      });
+    const inventory = await sequelize.transaction(
+      async (transaction) => {
+        const existing = await BranchInventory.findOne({
+          where: {
+            branch_id: branchId,
+            ingredient_id: ingredientId,
+          },
+          transaction,
+        });
 
-      if (existing) {
-        throw new Error("INVENTORY_ALREADY_EXISTS");
-      }
+        if (existing) {
+          throw new Error("INVENTORY_ALREADY_EXISTS");
+        }
 
-      const createdInventory = await BranchInventory.create(
-        {
-          branch_id: branchId,
-          ingredient_id: ingredientId,
-          quantity: stockQuantity,
-          minimum_stock: minimumStock,
-        },
-        { transaction }
-      );
-
-      if (stockQuantity > 0) {
-        await InventoryTransaction.create(
+        const createdInventory = await BranchInventory.create(
           {
             branch_id: branchId,
             ingredient_id: ingredientId,
-            type: "adjustment",
             quantity: stockQuantity,
-            unit: ingredient.unit,
-            reference_type: "initial_stock",
-            reference_id: null,
-            note: "Ghi nhận số lượng tồn kho ban đầu",
-            created_by: req.user!.id,
+            minimum_stock: minimumStock,
           },
           { transaction }
         );
-      }
 
-      return createdInventory;
-    }
-  );
+        if (stockQuantity > 0) {
+          await InventoryTransaction.create(
+            {
+              branch_id: branchId,
+              ingredient_id: ingredientId,
+              type: "adjustment",
+              quantity: stockQuantity,
+              unit: ingredient.unit,
+              reference_type: "initial_stock",
+              reference_id: null,
+              note: "Ghi nhận số lượng tồn kho ban đầu",
+              created_by: req.user!.id,
+            },
+            { transaction }
+          );
+        }
+
+        return createdInventory;
+      }
+    );
 
     return res.status(201).json({
       message: "Tạo tồn kho thành công",
@@ -344,18 +476,16 @@ try {
   } catch (error) {
     if (
       error instanceof UniqueConstraintError ||
-      (error instanceof Error &&
-        error.message === "INVENTORY_ALREADY_EXISTS")
+      (
+        error instanceof Error &&
+        error.message === "INVENTORY_ALREADY_EXISTS"
+      )
     ) {
       return res.status(409).json({
         message: "Nguyên liệu này đã có tồn kho tại chi nhánh",
       });
     }
 
-    throw error;
-  }
-
-  } catch (error) {
     console.error("CREATE INVENTORY ERROR:", error);
 
     return res.status(500).json({
@@ -367,7 +497,6 @@ try {
 /* =========================================================
    UPDATE INVENTORY
 ========================================================= */
-
 
 export const updateInventory = async (
   req: AuthRequest,
@@ -417,7 +546,7 @@ export const updateInventory = async (
       });
     }
 
-    const inventory = await sequelize.transaction(
+    const result = await sequelize.transaction(
       async (transaction) => {
         const currentInventory = await BranchInventory.findByPk(id, {
           transaction,
@@ -425,17 +554,16 @@ export const updateInventory = async (
         });
 
         if (!currentInventory) {
-          return null;
+          return "NOT_FOUND" as const;
         }
 
-        if (
-          !canAccessBranch(
-            req.user!.role,
-            req.user!.branchId,
-            currentInventory.branch_id
-          )
-        ) {
-          throw new Error("INVENTORY_ACCESS_DENIED");
+        const allowed = await canAccessBranch(
+          req,
+          currentInventory.branch_id
+        );
+
+        if (!allowed) {
+          return "FORBIDDEN" as const;
         }
 
         await currentInventory.update(
@@ -445,30 +573,29 @@ export const updateInventory = async (
           { transaction }
         );
 
-        return currentInventory;
+        return "UPDATED" as const;
       }
     );
 
-    if (!inventory) {
+    if (result === "NOT_FOUND") {
       return res.status(404).json({
         message: "Không tìm thấy tồn kho",
       });
     }
 
-    return res.status(200).json({
-      message: "Cập nhật tồn kho thành công",
-      data: inventory,
-    });
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message === "INVENTORY_ACCESS_DENIED"
-    ) {
+    if (result === "FORBIDDEN") {
       return res.status(403).json({
         message: "Bạn không có quyền cập nhật tồn kho này",
       });
     }
 
+    const updatedInventory = await BranchInventory.findByPk(id);
+
+    return res.status(200).json({
+      message: "Cập nhật tồn kho thành công",
+      data: updatedInventory,
+    });
+  } catch (error) {
     console.error("UPDATE INVENTORY ERROR:", error);
 
     return res.status(500).json({
@@ -477,11 +604,9 @@ export const updateInventory = async (
   }
 };
 
-
 /* =========================================================
    DELETE INVENTORY
 ========================================================= */
-
 
 export const deleteInventory = async (
   req: AuthRequest,
@@ -519,13 +644,12 @@ export const deleteInventory = async (
           return "NOT_FOUND" as const;
         }
 
-        if (
-          !canAccessBranch(
-            req.user!.role,
-            req.user!.branchId,
-            inventory.branch_id
-          )
-        ) {
+        const allowed = await canAccessBranch(
+          req,
+          inventory.branch_id
+        );
+
+        if (!allowed) {
           return "FORBIDDEN" as const;
         }
 

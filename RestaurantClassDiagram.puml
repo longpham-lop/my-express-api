@@ -1,0 +1,348 @@
+
+@startuml RestaurantClassDiagram
+
+title BIỂU ĐỒ LỚP HỆ THỐNG QUẢN LÝ VÀ VẬN HÀNH NHÀ HÀNG ĐA CHI NHÁNH
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam linetype ortho
+skinparam packageStyle rectangle
+hide methods
+
+' =========================
+' 1. TAI KHOAN VA PHAN QUYEN
+' =========================
+package "Tai khoan va phan quyen" {
+
+    class User {
+        +id: number
+        +name: string
+        +email: string
+        +password: string
+        +role_id: number
+        +phone: string
+        +branch_id: number
+        +status: string
+        +createdAt: Date
+        +updatedAt: Date
+    }P
+
+    class Role {
+        +id: number+
+        +name: string
+    }
+
+    class StaffBranch {
+        +id: number
+        +user_id: number
+        +branch_id: number
+        +is_primary: boolean
+        +is_active: boolean
+        +createdAt: Date
+        +updatedAt: Date
+    }
+
+    class OtpRequest {
+        +id: number
+        +phone: string
+        +purpose: string
+        +code_hash: string
+        +expires_at: Date
+        +attempts: number
+        +max_attempts: number
+        +verified_at: Date
+        +createdAt: Date
+    }
+}
+
+' =========================
+' 2. CHI NHANH VA CAU HINH
+' =========================
+package "Quan ly chi nhanh" {
+
+    class Branch {
+        +id: number
+        +code: string
+        +name: string
+        +address: string
+        +phone: string
+        +opening_time: string
+        +closing_time: string
+        +is_accepting_reservations: boolean
+        +status: string
+        +createdAt: Date
+        +updatedAt: Date
+    }
+
+    class BranchSetting {
+        +id: number
+        +branch_id: number
+        +default_table_duration_minutes: number
+        +reservation_interval_minutes: number
+        +reservation_lead_time_minutes: number
+        +createdAt: Date
+        +updatedAt: Date
+    }
+}
+
+' =========================
+' 3. QUAN LY BAN VA DAT BAN
+' =========================
+package "Quan ly ban va dat ban" {
+
+    class TableArea {
+        +id: number
+        +branch_id: number
+        +name: string
+        +sort_order: number
+        +is_active: boolean
+        +createdAt: Date
+        +updatedAt: Date
+    }
+
+    class Table {
+        +id: number
+        +branch_id: number
+        +area_id: number
+        +name: string
+        +capacity: number
+        +status: string
+        +type: string
+        +createdAt: Date
+        +updatedAt: Date
+    }
+
+    class Customer {
+        +id: number
+        +phone: string
+        +name: string
+        +email: string
+        +birth_date: Date
+        +notification_opt_in: boolean
+        +createdAt: Date
+        +updatedAt: Date
+    }
+
+    class Reservation {
+        +id: number
+        +branch_id: number
+        +customer_id: number
+        +reservation_code: string
+        +user_id: number
+        +table_id: number
+        +reservation_time: Date
+        +end_time: Date
+        +source: string
+        +status: string
+        +customer_name: string
+        +phone: string
+        +email: string
+        +branch: string
+        +note: string
+        +guest_count: number
+        +createdAt: Date
+        +updatedAt: Date
+    }
+}
+
+' =========================
+' 4. QUAN LY THUC DON
+' =========================
+package "Quan ly thuc don" {
+
+    class Category {
+        +id: number
+        +branch_id: number
+        +name: string
+        +createdAt: Date
+        +updatedAt: Date
+    }
+
+    class Menu {
+        +id: number
+        +branch_id: number
+        +recipe_calculation_type: string
+        +batch_yield: number
+        +name: string
+        +price: number
+        +category_id: number
+        +description: string
+        +image: string
+        +isActive: boolean
+        +is_deleted: boolean
+        +createdAt: Date
+        +updatedAt: Date
+    }
+}
+
+' =========================
+' 5. DON HANG VA THANH TOAN
+' =========================
+package "Quan ly don hang va thanh toan" {
+
+    class Order {
+        +id: number
+        +branch_id: number
+        +user_id: number
+        +reservation_id: number
+        +total_price: number
+        +status: OrderStatus
+        +is_deleted: boolean
+        +createdAt: Date
+        +updatedAt: Date
+    }
+
+    class OrderItem {
+        +id: number
+        +order_id: number
+        +menu_item_id: number
+        +quantity: number
+        +unit_price: number
+        +status: OrderItemStatus
+        +createdAt: Date
+        +updatedAt: Date
+    }
+
+    class Payment {
+        +id: number
+        +order_id: number
+        +method: string
+        +amount: number
+        +status: string
+        +createdAt: Date
+        +updatedAt: Date
+    }
+}
+
+' =========================
+' 6. QUAN LY KHO VA NGUYEN LIEU
+' =========================
+package "Quan ly kho va nguyen lieu" {
+
+    class Ingredient {
+        +id: number
+        +name: string
+        +unit: string
+        +category: string
+        +minimum_stock: number
+        +status: string
+        +createdAt: Date
+        +updatedAt: Date
+    }
+
+    class BranchInventory {
+        +id: number
+        +branch_id: number
+        +ingredient_id: number
+        +quantity: number
+        +minimum_stock: number
+        +is_verified: boolean
+        +verified_at: Date
+        +verified_by: number
+        +createdAt: Date
+        +updatedAt: Date
+    }
+
+    class InventoryTransaction {
+        +id: number
+        +branch_id: number
+        +ingredient_id: number
+        +type: InventoryTransactionType
+        +quantity: number
+        +unit: string
+        +reference_type: string
+        +reference_id: number
+        +note: string
+        +created_by: number
+        +createdAt: Date
+        +updatedAt: Date
+    }
+
+    class RecipeItem {
+        +id: number
+        +menu_item_id: number
+        +ingredient_id: number
+        +quantity: number
+        +unit: string
+        +createdAt: Date
+        +updatedAt: Date
+    }
+
+    class Purchase {
+        +id: number
+        +branch_id: number
+        +supplier_name: string
+        +total_amount: number
+        +status: string
+        +note: string
+        +created_by: number
+        +createdAt: Date
+        +updatedAt: Date
+    }
+
+    class PurchaseItem {
+        +id: number
+        +purchase_id: number
+        +ingredient_id: number
+        +quantity: number
+        +unit: string
+        +unit_price: number
+        +total_price: number
+        +createdAt: Date
+        +updatedAt: Date
+    }
+}
+
+' =========================
+' 7. CAC QUAN HE GIUA CAC LOP
+' =========================
+
+' Tai khoan va phan quyen
+Role "1" -- "0..*" User : role
+Branch "1" -- "0..*" User : branch_id
+User "1" -- "0..*" StaffBranch
+Branch "1" -- "0..*" StaffBranch
+
+' Chi nhanh
+Branch "1" -- "0..1" BranchSetting
+
+' Ban va dat ban
+Branch "1" -- "0..*" TableArea
+Branch "1" -- "0..*" Table
+TableArea "1" -- "0..*" Table
+
+Branch "1" -- "0..*" Reservation
+Customer "1" -- "0..*" Reservation
+User "1" -- "0..*" Reservation
+Table "1" -- "0..*" Reservation
+
+' Thuc don
+Branch "1" -- "0..*" Category
+Branch "1" -- "0..*" Menu
+Category "1" -- "0..*" Menu
+
+' Don hang va thanh toan
+Branch "1" -- "0..*" Order
+User "1" -- "0..*" Order
+Reservation "1" -- "0..*" Order
+Order "1" -- "0..*" OrderItem
+Menu "1" -- "0..*" OrderItem
+Order "1" -- "0..*" Payment
+
+' Kho va nguyen lieu
+Branch "1" -- "0..*" BranchInventory
+Ingredient "1" -- "0..*" BranchInventory
+
+Branch "1" -- "0..*" InventoryTransaction
+Ingredient "1" -- "0..*" InventoryTransaction
+User "1" -- "0..*" InventoryTransaction
+
+Menu "1" -- "0..*" RecipeItem
+Ingredient "1" -- "0..*" RecipeItem
+
+Branch "1" -- "0..*" Purchase
+User "1" -- "0..*" Purchase
+Purchase "1" -- "0..*" PurchaseItem
+Ingredient "1" -- "0..*" PurchaseItem
+
+@enduml

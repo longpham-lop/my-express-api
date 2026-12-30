@@ -6,6 +6,7 @@ import {
   createInventory,
   updateInventory,
   deleteInventory,
+  verifyInventory,
 } from "../controllers/BranchInventoryController";
 import {
   adjustInventory,
@@ -85,4 +86,16 @@ router.post(
   ),
   adjustInventory
 );
+
+router.post(
+  "/stock/verify",
+  authMiddleware,
+  requireRole(
+    "admin",
+    "chain_manager",
+    "branch_manager"
+  ),
+  verifyInventory
+);
+
 export default router;

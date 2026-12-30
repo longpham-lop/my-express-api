@@ -1,12 +1,43 @@
 import { Request, Response } from "express";
 import MenuItem from "../models/Menu";
 import Category from "../models/Category";
+import Branch from "../models/Branch";
 import { Op } from "sequelize";
+
+const parseBranchId = (
+  value: unknown
+): number | null | undefined => {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+
+  if (typeof value === "string" && value.trim() === "") {
+    return undefined;
+  }
+
+  const branchId = Number(value);
+
+  if (!Number.isInteger(branchId) || branchId <= 0) {
+    return undefined;
+  }
+  
+  return branchId;
+};
+
+
 
 /* ================= CREATE ================= */
 export const createMenuItem = async (req: Request, res: Response) => {
   try {
-    const { name, price, category_id, description, image, recipe_calculation_type, batch_yield, } = req.body;
+    const {
+      name,
+      price,
+      category_id,
+      description,
+      image,
+      recipe_calculation_type,
+      batch_yield,
+      branch_id,
+    } = req.body;
 
     if (!name || !price || !category_id) {
       return res.status(400).json({
@@ -15,16 +46,37 @@ export const createMenuItem = async (req: Request, res: Response) => {
     }
 
     const category = await Category.findByPk(category_id);
-    if (!category) {
-      return res.status(404).json({ message: "Category not found" });
-    }
-    console.log(req.body);
 
+    if (!category) {
+      return res.status(404).json({
+        message: "Category not found",
+      });
+    }
+
+    const parsedBranchId = parseBranchId(branch_id);
+
+   
+    if (branch_id !== undefined && parsedBranchId === undefined) {
+      return res.status(400).json({
+        message: "branch_id không hợp lệ",
+      });
+    }
+    if (parsedBranchId !== null && parsedBranchId !== undefined) {
+      const branch = await Branch.findByPk(parsedBranchId);
+
+      if (!branch) {
+        return res.status(404).json({
+          message: "Chi nhánh không tồn tại",
+        });
+      }
+    }
     const calculationType =
       recipe_calculation_type ?? "per_serving";
 
     const parsedBatchYield =
-      batch_yield === undefined || batch_yield === null || batch_yield === ""
+      batch_yield === undefined ||
+      batch_yield === null ||
+      batch_yield === ""
         ? null
         : Number(batch_yield);
 
@@ -50,17 +102,22 @@ export const createMenuItem = async (req: Request, res: Response) => {
       });
     }
 
-    if (calculationType === "per_serving" && parsedBatchYield !== null) {
+    if (
+      calculationType === "per_serving" &&
+      parsedBatchYield !== null
+    ) {
       return res.status(400).json({
         message: "Món tính theo suất không cần khai báo số suất mỗi mẻ",
       });
     }
+
     const item = await MenuItem.create({
       name,
       price,
       category_id,
       description,
       image,
+      branch_id: parsedBranchId ?? null,
       recipe_calculation_type: calculationType,
       batch_yield: parsedBatchYield,
     });
@@ -69,10 +126,14 @@ export const createMenuItem = async (req: Request, res: Response) => {
       message: "Menu item created successfully",
       data: item,
     });
-  } catch (err: any) {
-    return res.status(500).json({ message: err.message });
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Không thể tạo món ăn";
+
+    console.error("CREATE MENU ITEM ERROR:", err);
+
+    return res.status(500).json({ message });
   }
-  
 };
 
 /* ================= GET ALL ================= */
@@ -192,7 +253,27 @@ export const updateMenuItem = async (req: Request, res: Response) => {
     } = req.body;
 
     const updateData = { ...req.body };
+    if (req.body.branch_id !== undefined) {
+      const parsedBranchId = parseBranchId(req.body.branch_id);
 
+      if (parsedBranchId === undefined) {
+        return res.status(400).json({
+          message: "branch_id không hợp lệ",
+        });
+      }
+
+      if (parsedBranchId !== null) {
+        const branch = await Branch.findByPk(parsedBranchId);
+
+        if (!branch) {
+          return res.status(404).json({
+            message: "Chi nhánh không tồn tại",
+          });
+        }
+      }
+
+      updateData.branch_id = parsedBranchId;
+    }
     if (
       recipe_calculation_type !== undefined ||
       batch_yield !== undefined

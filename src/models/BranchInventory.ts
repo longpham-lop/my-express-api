@@ -1,3 +1,4 @@
+
 import {
   DataTypes,
   Model,
@@ -12,11 +13,18 @@ interface BranchInventoryAttributes {
   ingredient_id: number;
   quantity: number;
   minimum_stock: number;
+  is_verified: boolean;
+  verified_at: Date | null;
+  verified_by: number | null;
 }
 
 type BranchInventoryCreationAttributes = Optional<
   BranchInventoryAttributes,
-  "id"
+  | "id"
+  | "minimum_stock"
+  | "is_verified"
+  | "verified_at"
+  | "verified_by"
 >;
 
 class BranchInventory extends Model<
@@ -28,6 +36,9 @@ class BranchInventory extends Model<
   declare ingredient_id: number;
   declare quantity: number;
   declare minimum_stock: number;
+  declare is_verified: boolean;
+  declare verified_at: Date | null;
+  declare verified_by: number | null;
 }
 
 BranchInventory.init(
@@ -64,6 +75,22 @@ BranchInventory.init(
       validate: {
         min: 0,
       },
+    },
+
+    is_verified: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
+
+    verified_at: {
+      type: DataTypes.DATE,
+      allowNull: true,
+    },
+
+    verified_by: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
     },
   },
   {

@@ -711,3 +711,210 @@ export const deleteInventory = async (
     });
   }
 };
+
+
+/* =========================================================
+   VERIFY PHYSICAL INVENTORY
+========================================================= */
+
+export const verifyInventory = async (
+  req: AuthRequest,
+  res: Response
+) => {
+  if (!req.user) {
+    return res.status(401).json({
+      message: "Chưa đăng nhập",
+    });
+  }
+
+  if (!MANAGE_ROLES.includes(req.user.role)) {
+    return res.status(403).json({
+      message: "Bạn không có quyền kiểm kê tồn kho",
+    });
+  }
+
+  const branchId = Number(req.body.branch_id);
+  const ingredientId = Number(req.body.ingredient_id);
+  const actualQuantity = Number(req.body.actual_quantity);
+
+  const note =
+    typeof req.body.note === "string"
+      ? req.body.note.trim()
+      : "";
+
+  if (!isPositiveInteger(branchId)) {
+    return res.status(400).json({
+      message: "branch_id không hợp lệ",
+    });
+  }
+
+  if (!isPositiveInteger(ingredientId)) {
+    return res.status(400).json({
+      message: "ingredient_id không hợp lệ",
+    });
+  }
+
+  if (!isValidQuantity(actualQuantity)) {
+    return res.status(400).json({
+      message: "actual_quantity phải lớn hơn hoặc bằng 0",
+    });
+  }
+
+  try {
+    const result = await sequelize.transaction(
+      async (transaction) => {
+        const allowed = await canAccessBranch(
+          req,
+          branchId
+        );
+
+        if (!allowed) {
+          return {
+            status: "FORBIDDEN" as const,
+          };
+        }
+
+        const branch = await Branch.findByPk(
+          branchId,
+          { transaction }
+        );
+
+        if (!branch) {
+          return {
+            status: "BRANCH_NOT_FOUND" as const,
+          };
+        }
+
+        const ingredient = await Ingredient.findByPk(
+          ingredientId,
+          { transaction }
+        );
+
+        if (!ingredient) {
+          return {
+            status: "INGREDIENT_NOT_FOUND" as const,
+          };
+        }
+
+        if (ingredient.status !== "active") {
+          return {
+            status: "INGREDIENT_INACTIVE" as const,
+          };
+        }
+
+        let inventory = await BranchInventory.findOne({
+          where: {
+            branch_id: branchId,
+            ingredient_id: ingredientId,
+          },
+          transaction,
+          lock: transaction.LOCK.UPDATE,
+        });
+
+        const previousQuantity = inventory
+          ? Number(inventory.quantity)
+          : 0;
+
+        const difference =
+          actualQuantity - previousQuantity;
+
+        const isNewRecord = !inventory;
+
+        if (!inventory) {
+          inventory = await BranchInventory.create(
+            {
+              branch_id: branchId,
+              ingredient_id: ingredientId,
+              quantity: actualQuantity,
+              minimum_stock: 0,
+              is_verified: true,
+              verified_at: new Date(),
+              verified_by: req.user!.id,
+            },
+            { transaction }
+          );
+        } else {
+          await inventory.update(
+            {
+              quantity: actualQuantity,
+              is_verified: true,
+              verified_at: new Date(),
+              verified_by: req.user!.id,
+            },
+            { transaction }
+          );
+        }
+
+        if (difference !== 0) {
+          await InventoryTransaction.create(
+            {
+              branch_id: branchId,
+              ingredient_id: ingredientId,
+              type: "adjustment",
+              quantity: difference,
+              unit: ingredient.unit,
+              reference_type: "physical_stocktake",
+              reference_id: null,
+              note:
+                note ||
+                `Kiểm kê thực tế. Số lượng trước kiểm kê: ${previousQuantity}; số lượng thực tế: ${actualQuantity}`,
+              created_by: req.user!.id,
+            },
+            { transaction }
+          );
+        }
+
+        return {
+          status: "SUCCESS" as const,
+          data: {
+            branch_id: branchId,
+            ingredient_id: ingredientId,
+            ingredient_name: ingredient.name,
+            previous_quantity: previousQuantity,
+            actual_quantity: actualQuantity,
+            difference,
+            unit: ingredient.unit,
+            is_verified: true,
+            verified_at: inventory.verified_at,
+            verified_by: req.user!.id,
+            created_new_record: isNewRecord,
+          },
+        };
+      }
+    );
+
+    switch (result.status) {
+      case "FORBIDDEN":
+        return res.status(403).json({
+          message: "Bạn không có quyền kiểm kê chi nhánh này",
+        });
+
+      case "BRANCH_NOT_FOUND":
+        return res.status(404).json({
+          message: "Không tìm thấy chi nhánh",
+        });
+
+      case "INGREDIENT_NOT_FOUND":
+        return res.status(404).json({
+          message: "Không tìm thấy nguyên liệu",
+        });
+
+      case "INGREDIENT_INACTIVE":
+        return res.status(400).json({
+          message: "Nguyên liệu đang không hoạt động",
+        });
+
+      case "SUCCESS":
+        return res.status(200).json({
+          message: "Kiểm kê tồn kho thành công",
+          data: result.data,
+        });
+    }
+  } catch (error) {
+    console.error("VERIFY INVENTORY ERROR:", error);
+
+    return res.status(500).json({
+      message: "Không thể kiểm kê tồn kho",
+    });
+  }
+};

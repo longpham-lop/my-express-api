@@ -20,7 +20,57 @@ const isGlobalRole = (role?: string) =>
 
 const canManagePayments = (role?: string) =>
   !!role && PAYMENT_ROLES.includes(role);
+/**
+ * Yeu cau ML Service cap nhat du lieu AI sau khi thanh toan thanh cong.
+ *
+ * Chay bat dong bo:
+ * - Khong cho pipeline lam cham response thanh toan.
+ * - Khong rollback giao dich thanh toan neu ML Service loi.
+ * - ML Service tu kiem tra va chay pipeline trong nen.
+ */
+const requestAiRefresh = (authorization?: string): void => {
+  if (!authorization) {
+    console.warn(
+      "[AI REFRESH] Khong co Authorization header de gui yeu cau refresh."
+    );
+    return;
+  }
 
+  const mlBaseUrl = (
+    process.env.ML_SERVICE_URL || "http://127.0.0.1:8001"
+  ).replace(/\/+$/, "");
+
+  void fetch(`${mlBaseUrl}/api/refresh?force=true`, {
+    method: "POST",
+    headers: {
+      Authorization: authorization,
+      Accept: "application/json",
+    },
+  })
+    .then(async (response) => {
+      if (!response.ok) {
+        const message = await response.text();
+
+        console.error(
+          "[AI REFRESH] ML Service rejected refresh:",
+          response.status,
+          message
+        );
+
+        return;
+      }
+
+      console.log(
+        "[AI REFRESH] Da gui yeu cau cap nhat du lieu AI."
+      );
+    })
+    .catch((error: unknown) => {
+      console.error(
+        "[AI REFRESH] Khong the ket noi ML Service:",
+        error
+      );
+    });
+};
 /**
  * Lấy danh sách chi nhánh mà tài khoản được phép truy cập.
  *
@@ -322,7 +372,8 @@ export const createPayment = async (
         message: result.message,
       });
     }
-
+    requestAiRefresh(req.get("authorization"));
+    
     return res.status(201).json({
       message: "Ghi nhận thanh toán thành công",
       data: result.payment,

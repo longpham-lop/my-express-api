@@ -2,12 +2,19 @@
 import { Request, Response } from "express";
 
 import {
-  Branch,
+   Branch,
   BranchSetting,
   StaffBranch,
   Table,
   TableArea,
   User,
+  Order,
+  Reservation,
+  Purchase,
+  InventoryTransaction,
+  BranchInventory,
+  Menu,
+  Category,
 } from "../models";
 
 import type { AuthRequest } from "../middlewares/auth.middleware";
@@ -1207,6 +1214,125 @@ export const getStaffBranches = async (
 
     return res.status(500).json({
       message: "Không thể lấy danh sách chi nhánh được phân công",
+    });
+  }
+};
+
+/**
+ * =========================================================
+ * DELETE BRANCH
+ * =========================================================
+ *
+ * Chỉ Admin được xóa chi nhánh.
+ * Không cho xóa nếu chi nhánh đã phát sinh dữ liệu liên quan.
+ */
+export const deleteBranch = async (
+  req: AuthRequest,
+  res: Response
+) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({
+        message: "Chưa đăng nhập",
+      });
+    }
+
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        message: "Chỉ Admin mới có quyền xóa chi nhánh",
+      });
+    }
+
+    const branchId = Number(req.params.id);
+
+    if (!Number.isInteger(branchId) || branchId <= 0) {
+      return res.status(400).json({
+        message: "ID chi nhánh không hợp lệ",
+      });
+    }
+
+    const branch = await Branch.findByPk(branchId);
+
+    if (!branch) {
+      return res.status(404).json({
+        message: "Không tìm thấy chi nhánh",
+      });
+    }
+
+    const [
+      orderCount,
+      reservationCount,
+      tableCount,
+      areaCount,
+      staffCount,
+      purchaseCount,
+      transactionCount,
+      inventoryCount,
+      menuCount,
+      categoryCount,
+      userCount,
+    ] = await Promise.all([
+      Order.count({ where: { branch_id: branchId } }),
+      Reservation.count({ where: { branch_id: branchId } }),
+      Table.count({ where: { branch_id: branchId } }),
+      TableArea.count({ where: { branch_id: branchId } }),
+      StaffBranch.count({ where: { branch_id: branchId } }),
+      Purchase.count({ where: { branch_id: branchId } }),
+      InventoryTransaction.count({ where: { branch_id: branchId } }),
+      BranchInventory.count({ where: { branch_id: branchId } }),
+      Menu.count({ where: { branch_id: branchId } }),
+      Category.count({ where: { branch_id: branchId } }),
+      User.count({ where: { branch_id: branchId } }),
+    ]);
+
+    const hasRelatedData =
+      orderCount > 0 ||
+      reservationCount > 0 ||
+      tableCount > 0 ||
+      areaCount > 0 ||
+      staffCount > 0 ||
+      purchaseCount > 0 ||
+      transactionCount > 0 ||
+      inventoryCount > 0 ||
+      menuCount > 0 ||
+      categoryCount > 0 ||
+      userCount > 0;
+
+    if (hasRelatedData) {
+      return res.status(409).json({
+        message:
+          "Không thể xóa chi nhánh vì đã phát sinh dữ liệu vận hành. Hãy chuyển chi nhánh sang trạng thái tạm ngừng thay vì xóa.",
+        details: {
+          orders: orderCount,
+          reservations: reservationCount,
+          tables: tableCount,
+          areas: areaCount,
+          staff: staffCount,
+          purchases: purchaseCount,
+          inventoryTransactions: transactionCount,
+          inventory: inventoryCount,
+          menus: menuCount,
+          categories: categoryCount,
+          users: userCount,
+        },
+      });
+    }
+
+    // Chỉ xóa cấu hình sau khi đã xác nhận không có dữ liệu liên quan.
+    await BranchSetting.destroy({
+      where: { branch_id: branchId },
+    });
+
+    await branch.destroy();
+
+    return res.status(200).json({
+      message: "Xóa chi nhánh thành công",
+    });
+  } catch (error) {
+    console.error("DELETE BRANCH ERROR:", error);
+
+    return res.status(500).json({
+      message: "Không thể xóa chi nhánh",
     });
   }
 };

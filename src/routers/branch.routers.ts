@@ -12,6 +12,7 @@ import {
   deleteArea,
   updateBranch,
   updateBranchSettings,
+  deleteBranch,
 } from "../controllers/BranchController";
 
 import { authMiddleware } from "../middlewares/auth.middleware";
@@ -139,6 +140,11 @@ router.post(
 router.put(
   "/:id",
   updateBranch
+);
+
+router.delete(
+  "/:id",
+  deleteBranch
 );
 
 router.put(

@@ -1,8 +1,6 @@
 
 import { Request, Response } from "express";
 import { Op, Transaction, WhereOptions } from "sequelize";
-import { randomInt } from "crypto";
-import bcrypt from "bcryptjs";
 
 import sequelize from "../config/db";
 
@@ -11,7 +9,6 @@ import TableModel from "../models/Table";
 import Order from "../models/Order";
 import OrderItem from "../models/OrderItem";
 import Branch from "../models/Branch";
-import OtpRequest from "../models/OtpRequest";
 import Menu from "../models/Menu";
 import StaffBranch from "../models/StaffBranch";
 
@@ -74,11 +71,6 @@ interface CreateReservationInput {
   cart?: CartItem[];
 }
 
-interface OnlineReservationInput extends CreateReservationInput {
-  otp_request_id?: number;
-  otp_code?: string;
-}
-
 /* =========================================================
    CONSTANTS
 ========================================================= */
@@ -103,9 +95,6 @@ const ACTIVE_RESERVATION_STATUSES: ReservationStatus[] = [
 ];
 
 const RESERVATION_DURATION_MINUTES = 90;
-
-const OTP_EXPIRATION_MINUTES = 5;
-const OTP_MAX_ATTEMPTS = 5;
 
 /* =========================================================
    BASIC HELPERS
@@ -380,72 +369,78 @@ const validateAndPriceCart = async (
   const menuIds = Array.from(quantityByMenuId.keys());
 
   const menuItems = await Menu.findAll({
-  where: {
-    id: {
-      [Op.in]: menuIds,
-    },
-    isActive: true,
-    [Op.and]: [
-      {
-        [Op.or]: [
-          { is_deleted: false },
-          { is_deleted: null },
-        ],
-      },
-      {
-        [Op.or]: [
-          { branch_id: branchId },
-          { branch_id: null },
-        ],
-      },
-    ],
-  },
-  transaction,
-  lock: transaction.LOCK.UPDATE,
-});
-
-  if (menuItems.length !== menuIds.length) {
-  const allRequestedMenus = await Menu.findAll({
     where: {
       id: {
         [Op.in]: menuIds,
       },
+      isActive: true,
+      [Op.and]: [
+        {
+          [Op.or]: [
+            { is_deleted: false },
+            { is_deleted: null },
+          ],
+        },
+        {
+          [Op.or]: [
+            { branch_id: branchId },
+            { branch_id: null },
+          ],
+        },
+      ],
     },
-    attributes: [
-      "id",
-      "name",
-      "branch_id",
-      "isActive",
-      "is_deleted",
-    ],
     transaction,
+    lock: transaction.LOCK.UPDATE,
   });
 
-  console.error(
-    "========== RESERVATION MENU VALIDATION FAILED =========="
-  );
-  console.error("Requested menu IDs:", menuIds);
-  console.error("Reservation branch ID:", branchId);
-  console.error(
-    "Found menu records:",
-    allRequestedMenus.map((item) => ({
-      id: item.id,
-      name: item.name,
-      branch_id: item.branch_id,
-      isActive: item.isActive,
-      is_deleted: item.is_deleted,
-    }))
-  );
-  console.error(
-    "Matched menu IDs:",
-    menuItems.map((item) => item.id)
-  );
-  console.error("=======================================================");
+  if (menuItems.length !== menuIds.length) {
+    const allRequestedMenus = await Menu.findAll({
+      where: {
+        id: {
+          [Op.in]: menuIds,
+        },
+      },
+      attributes: [
+        "id",
+        "name",
+        "branch_id",
+        "isActive",
+        "is_deleted",
+      ],
+      transaction,
+    });
 
-  throw new Error(
-    "Một hoặc nhiều món không tồn tại, đã ngừng bán hoặc không thuộc chi nhánh này"
-  );
-}
+    console.error(
+      "========== RESERVATION MENU VALIDATION FAILED =========="
+    );
+
+    console.error("Requested menu IDs:", menuIds);
+    console.error("Reservation branch ID:", branchId);
+
+    console.error(
+      "Found menu records:",
+      allRequestedMenus.map((item) => ({
+        id: item.id,
+        name: item.name,
+        branch_id: item.branch_id,
+        isActive: item.isActive,
+        is_deleted: item.is_deleted,
+      }))
+    );
+
+    console.error(
+      "Matched menu IDs:",
+      menuItems.map((item) => item.id)
+    );
+
+    console.error(
+      "======================================================="
+    );
+
+    throw new Error(
+      "Một hoặc nhiều món không tồn tại, đã ngừng bán hoặc không thuộc chi nhánh này"
+    );
+  }
 
   const menuMap = new Map(
     menuItems.map((item) => [
@@ -772,69 +767,8 @@ export const checkReservationAvailability = async (
 };
 
 /* =========================================================
-   REQUEST OTP
-========================================================= */
-
-export const requestReservationOtp = async (
-  req: Request,
-  res: Response
-) => {
-  try {
-    const { phone } = req.body as {
-      phone?: string;
-    };
-
-    const normalizedPhone = String(phone ?? "").trim();
-
-    if (!normalizedPhone || !isValidPhone(normalizedPhone)) {
-      return res.status(400).json({
-        message: "Số điện thoại không hợp lệ",
-      });
-    }
-
-    const code = randomInt(100000, 1000000).toString();
-
-    const codeHash = await bcrypt.hash(code, 10);
-
-    const expiresAt = new Date(
-      Date.now() + OTP_EXPIRATION_MINUTES * 60 * 1000
-    );
-
-    const otpRequest = await OtpRequest.create({
-      phone: normalizedPhone,
-      purpose: "reservation",
-      code_hash: codeHash,
-      expires_at: expiresAt,
-      attempts: 0,
-      max_attempts: OTP_MAX_ATTEMPTS,
-    });
-
-    return res.status(200).json({
-      message: "Đã tạo yêu cầu OTP",
-      data: {
-        otp_request_id: otpRequest.id,
-        debug_code:
-          process.env.NODE_ENV !== "production"
-            ? code
-            : undefined,
-        expires_at: expiresAt,
-      },
-    });
-  } catch (error) {
-    console.error(
-      "REQUEST RESERVATION OTP ERROR:",
-      error
-    );
-
-    return res.status(500).json({
-      message: "Không thể tạo mã OTP",
-      error: getErrorMessage(error),
-    });
-  }
-};
-
-/* =========================================================
-   CREATE ONLINE RESERVATION WITH OTP
+   CREATE ONLINE RESERVATION
+   Không yêu cầu OTP.
 ========================================================= */
 
 export const createOnlineReservation = async (
@@ -853,15 +787,12 @@ export const createOnlineReservation = async (
       phone,
       email,
       note,
-      otp_request_id,
-      otp_code,
       cart,
-    } = req.body as OnlineReservationInput;
+    } = req.body as CreateReservationInput;
 
     const branchId = Number(branch_id);
     const tableId = Number(table_id);
     const guestCount = Number(guest_count);
-    const otpRequestId = Number(otp_request_id);
 
     const normalizedName = String(name ?? "").trim();
     const normalizedPhone = String(phone ?? "").trim();
@@ -916,15 +847,6 @@ export const createOnlineReservation = async (
       });
     }
 
-    if (
-      !isValidPositiveId(otpRequestId) ||
-      !/^[0-9]{6}$/.test(String(otp_code ?? "").trim())
-    ) {
-      return res.status(400).json({
-        message: "Thông tin OTP không hợp lệ",
-      });
-    }
-
     transaction = await sequelize.transaction();
 
     const branch = await Branch.findByPk(branchId, {
@@ -970,55 +892,9 @@ export const createOnlineReservation = async (
       timeString < branch.opening_time ||
       timeString >= branch.closing_time
     ) {
-      throw new Error("Thời gian đặt bàn nằm ngoài giờ hoạt động");
-    }
-
-    const otpRequest = await OtpRequest.findOne({
-      where: {
-        id: otpRequestId,
-        phone: normalizedPhone,
-        purpose: "reservation",
-      },
-      transaction,
-      lock: transaction.LOCK.UPDATE,
-    });
-
-    if (!otpRequest) {
-      throw new Error("Mã OTP không tồn tại hoặc không hợp lệ");
-    }
-
-    if (otpRequest.verified_at) {
-      throw new Error("Mã OTP này đã được sử dụng");
-    }
-
-    if (
-      new Date(otpRequest.expires_at).getTime() <= Date.now()
-    ) {
-      throw new Error("Mã OTP đã hết hạn");
-    }
-
-    if (
-      otpRequest.attempts >= otpRequest.max_attempts
-    ) {
-      throw new Error("Bạn đã nhập sai OTP quá số lần cho phép");
-    }
-
-    const isValidOtp = await bcrypt.compare(
-      String(otp_code).trim(),
-      otpRequest.code_hash
-    );
-
-    if (!isValidOtp) {
-      await otpRequest.increment("attempts", {
-        transaction,
-      });
-
-      await transaction.commit();
-      transaction = null;
-
-      return res.status(400).json({
-        message: "Mã OTP không chính xác",
-      });
+      throw new Error(
+        "Thời gian đặt bàn nằm ngoài giờ hoạt động"
+      );
     }
 
     const hasConflict = await hasReservationConflict({
@@ -1065,15 +941,6 @@ export const createOnlineReservation = async (
       cart: validatedCart,
       transaction,
     });
-
-    await otpRequest.update(
-      {
-        verified_at: new Date(),
-      },
-      {
-        transaction,
-      }
-    );
 
     await transaction.commit();
     transaction = null;
@@ -1127,7 +994,6 @@ export const createOnlineReservation = async (
       "không thuộc",
       "không nhận",
       "không hợp lệ",
-      "không chính xác",
       "đã sử dụng",
       "đã hết hạn",
       "quá số lần",
@@ -1233,7 +1099,9 @@ export const createReservation = async (
     });
 
     if (!table || !table.branch_id) {
-      throw new Error("Bàn không tồn tại hoặc chưa được gán chi nhánh");
+      throw new Error(
+        "Bàn không tồn tại hoặc chưa được gán chi nhánh"
+      );
     }
 
     const branchId = Number(table.branch_id);
@@ -1269,7 +1137,9 @@ export const createReservation = async (
       isManager(req.user.role) &&
       !(await canManageBranch(req.user, branchId))
     ) {
-      throw new Error("Bạn không có quyền thao tác tại chi nhánh này");
+      throw new Error(
+        "Bạn không có quyền thao tác tại chi nhánh này"
+      );
     }
 
     if (
@@ -1277,7 +1147,9 @@ export const createReservation = async (
       ["waiter", "cashier"].includes(req.user.role) &&
       Number(req.user.branchId) !== branchId
     ) {
-      throw new Error("Bạn không có quyền thao tác tại chi nhánh này");
+      throw new Error(
+        "Bạn không có quyền thao tác tại chi nhánh này"
+      );
     }
 
     const timeString = reservationTime
@@ -1288,7 +1160,9 @@ export const createReservation = async (
       timeString < branch.opening_time ||
       timeString >= branch.closing_time
     ) {
-      throw new Error("Thời gian đặt bàn nằm ngoài giờ hoạt động");
+      throw new Error(
+        "Thời gian đặt bàn nằm ngoài giờ hoạt động"
+      );
     }
 
     const hasConflict = await hasReservationConflict({
@@ -1299,7 +1173,9 @@ export const createReservation = async (
     });
 
     if (hasConflict) {
-      throw new Error("Bàn đã được đặt trong thời gian này");
+      throw new Error(
+        "Bàn đã được đặt trong thời gian này"
+      );
     }
 
     const validatedCart = await validateAndPriceCart(
@@ -1725,11 +1601,15 @@ export const updateReservation = async (
         : new Date(reservation.reservation_time);
 
     if (!nextTime) {
-      throw new Error("Thời gian đặt bàn không hợp lệ");
+      throw new Error(
+        "Thời gian đặt bàn không hợp lệ"
+      );
     }
 
     if (isPastReservationTime(nextTime)) {
-      throw new Error("Không thể đặt bàn vào thời gian đã qua");
+      throw new Error(
+        "Không thể đặt bàn vào thời gian đã qua"
+      );
     }
 
     const targetTableId =
@@ -1770,7 +1650,9 @@ export const updateReservation = async (
       Number(targetTable.branch_id) !==
       Number(reservation.branch_id)
     ) {
-      throw new Error("Bàn không thuộc chi nhánh của đặt bàn");
+      throw new Error(
+        "Bàn không thuộc chi nhánh của đặt bàn"
+      );
     }
 
     if (targetGuestCount > targetTable.capacity) {
@@ -1798,11 +1680,15 @@ export const updateReservation = async (
       timeString < branch.opening_time ||
       timeString >= branch.closing_time
     ) {
-      throw new Error("Thời gian đặt bàn nằm ngoài giờ hoạt động");
+      throw new Error(
+        "Thời gian đặt bàn nằm ngoài giờ hoạt động"
+      );
     }
 
     if (targetTable.status === "occupied") {
-      throw new Error("Bàn hiện đang có khách sử dụng");
+      throw new Error(
+        "Bàn hiện đang có khách sử dụng"
+      );
     }
 
     const hasConflict = await hasReservationConflict({
@@ -1814,7 +1700,9 @@ export const updateReservation = async (
     });
 
     if (hasConflict) {
-      throw new Error("Bàn đã có đặt bàn trong thời gian này");
+      throw new Error(
+        "Bàn đã có đặt bàn trong thời gian này"
+      );
     }
 
     await reservation.update(
@@ -1919,7 +1807,8 @@ const changeReservationStatus = async (
       ].includes(req.user.role)
     ) {
       return res.status(403).json({
-        message: "Bạn không có quyền thay đổi trạng thái đặt bàn",
+        message:
+          "Bạn không có quyền thay đổi trạng thái đặt bàn",
       });
     }
 
@@ -1957,7 +1846,8 @@ const changeReservationStatus = async (
       transaction = null;
 
       return res.status(403).json({
-        message: "Bạn không có quyền thao tác đặt bàn này",
+        message:
+          "Bạn không có quyền thao tác đặt bàn này",
       });
     }
 
@@ -1983,7 +1873,9 @@ const changeReservationStatus = async (
     );
 
     if (!table) {
-      throw new Error("Không tìm thấy bàn của đặt bàn");
+      throw new Error(
+        "Không tìm thấy bàn của đặt bàn"
+      );
     }
 
     await reservation.update(

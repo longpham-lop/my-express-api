@@ -12,7 +12,6 @@ import {
   checkInReservation,
   completeReservation,
   cancelReservation,
-  requestReservationOtp,
   createOnlineReservation,
 } from "../controllers/ReservationController";
 
@@ -35,10 +34,6 @@ router.post(
 router.post(
   "/",
   createReservation
-);
-router.post(
-  "/otp/request",
-  requestReservationOtp
 );
 
 router.post(
